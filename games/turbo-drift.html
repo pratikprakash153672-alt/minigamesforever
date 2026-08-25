@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Turbo Drift — MiniGamesForever</title>
+<meta name="description" content="Original 3D racing game" />
+<link rel="icon" href="data:,">
+<style>html,body{margin:0;padding:0;background:#0a0e14;}</style>
+<style id="mgf-landscape-style">
+#mgf-landscape-lock{display:none;position:fixed;inset:0;z-index:99999;background:#05080d;color:#fff;align-items:center;justify-content:center;text-align:center;font-family:system-ui,sans-serif;padding:24px;}
+.mgf-rotate-card{max-width:420px;padding:28px;border:1px solid rgba(255,255,255,.14);border-radius:24px;background:rgba(18,24,34,.92);box-shadow:0 20px 60px rgba(0,0,0,.45)}
+.mgf-phone-icon{font-size:58px;margin-bottom:8px;animation:mgfSpin 1.8s ease-in-out infinite}
+.mgf-rotate-card h2{margin:6px 0 8px;font-size:28px}.mgf-rotate-card p{opacity:.72;line-height:1.5}.mgf-rotate-card button{margin-top:14px;border:0;border-radius:999px;padding:13px 22px;font-weight:800;font-size:15px;background:#3fe0c5;color:#06100d}
+@keyframes mgfSpin{50%{transform:rotate(90deg)}}
+@media (orientation:portrait) and (max-width:900px){#mgf-landscape-lock{display:flex}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="mgf-landscape-lock" aria-hidden="true">
+  <div class="mgf-rotate-card">
+    <div class="mgf-phone-icon">↻</div>
+    <h2>Rotate Your Device</h2>
+    <p>This game is designed for <b>horizontal / landscape</b> play.</p>
+    <button id="mgf-landscape-btn">↔ Enter Landscape</button>
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ==========================================================================
+   MiniGamesForever — Shared 3D Game Engine (MGF)
+   Reusable across every game: input, audio, HUD/UI, loop, utils.
+   Depends only on THREE (global, r128 UMD build).
+   ========================================================================== */
+
+const MGF = {};
+
+/* ---------------------------- Utils -------------------------------- */
+MGF.Textures = {
+  canvas(kind = 'grid', a = '#3fe0c5', b = '#0a0e14', size = 128) {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d'); x.fillStyle = b; x.fillRect(0, 0, size, size);
+    x.globalAlpha = 0.9;
+    if (kind === 'grid') {
+      x.strokeStyle = a; x.lineWidth = 2;
+      for (let i = 0; i <= size; i += 16) { x.beginPath(); x.moveTo(i,0); x.lineTo(i,size); x.stroke(); x.beginPath(); x.moveTo(0,i); x.lineTo(size,i); x.stroke(); }
+    } else if (kind === 'stone') {
+      for (let y=0;y<size;y+=24) for (let xx=0;xx<size;xx+=32) { const off=((y/24)%2)*16; x.fillStyle=((xx+y)/8)%2? a:b; x.fillRect(xx-off,y,30,20); }
+    } else if (kind === 'road') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let i=-size;i<size*2;i+=28){ x.fillRect(i,0,7,size); }
+    } else if (kind === 'windows') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let yy=8;yy<size;yy+=20) for(let xx=8;xx<size;xx+=18) x.fillRect(xx,yy,9,7);
+    } else if (kind === 'metal') {
+      x.fillStyle=b; x.fillRect(0,0,size,size); x.strokeStyle=a; x.lineWidth=3;
+      for(let i=0;i<size;i+=20){x.beginPath();x.moveTo(i,0);x.lineTo(i,size);x.stroke();}
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2,2); t.anisotropy = 4;
+    return t;
+  },
+  material(kind, a, b, props={}) { return new THREE.MeshStandardMaterial({ ...props, map: MGF.Textures.canvas(kind,a,b) }); },
+  city(scene, {radius=45, count=28, palette=['#15233a','#1d3150'], window='#39ffce', avoid=null}={}) {
+    const group = new THREE.Group();
+    let made = 0, tries = 0;
+    while (made < count && tries++ < count * 30) {
+      const a=Math.random()*Math.PI*2, r=radius*MGF.Utils.rand(0.72,1);
+      const x=Math.cos(a)*r, z=Math.sin(a)*r;
+      if (avoid && avoid(x,z)) continue;
+      const w=MGF.Utils.rand(2.5,5.5), h=MGF.Utils.rand(3,11), d=MGF.Utils.rand(2.5,5.5);
+      const mat=MGF.Textures.material('windows',window,MGF.Utils.choice(palette),{roughness:.75,metalness:.1});
+      const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+      b.position.set(x,h/2,z); b.rotation.y=Math.random()*Math.PI; b.castShadow=true; b.receiveShadow=true; group.add(b); made++;
+    }
+    scene.add(group); return group;
+  }
+};
+
+MGF.Utils = {
+  clamp: (v, a, b) => Math.max(a, Math.min(b, v)),
+  lerp: (a, b, t) => a + (b - a) * t,
+  rand: (a, b) => a + Math.random() * (b - a),
+  randInt: (a, b) => Math.floor(MGF.Utils.rand(a, b + 1)),
+  choice: (arr) => arr[Math.floor(Math.random() * arr.length)],
+  aabbIntersect: (a, b) => {
+    return (
+      Math.abs(a.x - b.x) * 2 < (a.w + b.w) &&
+      Math.abs(a.y - b.y) * 2 < (a.h + b.h) &&
+      Math.abs(a.z - b.z) * 2 < (a.d + b.d)
+    );
+  },
+  isMobile: () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth < 820,
+  formatNum: (n) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+};
+
+/* ---------------------------- Object Pool ---------------------------- */
+MGF.Pool = class {
+  constructor(factory, resetFn) {
+    this.factory = factory;
+    this.resetFn = resetFn;
+    this.free = [];
+    this.active = new Set();
+  }
+  spawn() {
+    let obj = this.free.pop();
+    if (!obj) obj = this.factory();
+    this.resetFn(obj);
+    this.active.add(obj);
+    return obj;
+  }
+  despawn(obj) {
+    if (!this.active.has(obj)) return;
+    this.active.delete(obj);
+    this.free.push(obj);
+  }
+  forEach(fn) { this.active.forEach(fn); }
+};
+
+/* ---------------------------- Input Manager ---------------------------- */
+MGF.Input = class {
+  constructor() {
+    this.keys = {};
+    this.swipe = null; // {dx,dy}
+    this.tapAction = false;
+    this.virtual = { left: false, right: false, up: false, down: false, action: false };
+    this._touchStart = null;
+
+    window.addEventListener('keydown', (e) => {
+      this.keys[e.code] = true;
+      if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
+
+    window.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      this._touchStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+    }, { passive: true });
+
+    window.addEventListener('touchend', (e) => {
+      if (!this._touchStart) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - this._touchStart.x;
+      const dy = t.clientY - this._touchStart.y;
+      const dt = Date.now() - this._touchStart.time;
+      if (Math.abs(dx) < 24 && Math.abs(dy) < 24 && dt < 300) {
+        this.tapAction = true;
+      } else if (Math.abs(dx) > Math.abs(dy)) {
+        this.swipe = { dir: dx > 0 ? 'right' : 'left' };
+      } else {
+        this.swipe = { dir: dy > 0 ? 'down' : 'up' };
+      }
+      this._touchStart = null;
+    }, { passive: true });
+  }
+  down(code) { return !!this.keys[code]; }
+  left() { return this.down('ArrowLeft') || this.down('KeyA') || this.virtual.left; }
+  right() { return this.down('ArrowRight') || this.down('KeyD') || this.virtual.right; }
+  up() { return this.down('ArrowUp') || this.down('KeyW') || this.virtual.up; }
+  down_() { return this.down('ArrowDown') || this.down('KeyS') || this.virtual.down; }
+  action() { return this.down('Space') || this.virtual.action; }
+  consumeSwipe() { const s = this.swipe; this.swipe = null; return s; }
+  consumeTap() { const t = this.tapAction; this.tapAction = false; return t; }
+};
+
+/* ---------------------------- Audio (procedural, no external assets) ---------------------------- */
+MGF.Audio = class {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  _ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  beep(freq = 440, dur = 0.1, type = 'sine', vol = 0.15, sweep = 0) {
+    if (this.muted) return;
+    try {
+      this._ensure();
+      const t0 = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (sweep) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq + sweep), t0 + dur);
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur);
+    } catch (e) {}
+  }
+  jump() { this.beep(420, 0.12, 'triangle', 0.15, 260); }
+  coin() { this.beep(880, 0.09, 'square', 0.12, 400); }
+  hit() { this.beep(120, 0.2, 'sawtooth', 0.2, -60); }
+  boost() { this.beep(200, 0.25, 'sawtooth', 0.15, 500); }
+  gameOver() { this.beep(200, 0.5, 'sawtooth', 0.18, -150); }
+  select() { this.beep(600, 0.06, 'square', 0.1, 0); }
+};
+
+/* ---------------------------- UI Overlay ---------------------------- */
+MGF.UI = class {
+  constructor(root, opts) {
+    this.root = root;
+    this.opts = opts || {};
+    this._injectStyle();
+    this._build();
+  }
+  _injectStyle() {
+    if (document.getElementById('mgf-style')) return;
+    const s = document.createElement('style');
+    s.id = 'mgf-style';
+    s.textContent = `
+      :root{ --mgf-accent:${this.opts.accent || '#3fe0c5'}; --mgf-bg:#0a0e14; }
+      *{box-sizing:border-box;}
+      body{margin:0;background:var(--mgf-bg);overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;}
+      #mgf-canvas-wrap{position:fixed;inset:0;}
+      canvas{display:block;width:100%;height:100%;touch-action:none;}
+      .mgf-hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;
+        padding:14px 16px;pointer-events:none;z-index:10;font-weight:700;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.6);}
+      .mgf-hud-left{display:flex;flex-direction:column;gap:4px;}
+      .mgf-score{font-size:22px;letter-spacing:.5px;}
+      .mgf-sub{font-size:12px;opacity:.75;font-weight:500;}
+      .mgf-btn-icon{pointer-events:auto;width:38px;height:38px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
+        background:rgba(20,24,32,.55);backdrop-filter:blur(6px);color:#fff;font-size:17px;display:flex;align-items:center;
+        justify-content:center;cursor:pointer;margin-left:8px;}
+      .mgf-hud-right{display:flex;pointer-events:auto;}
+      .mgf-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;
+        background:radial-gradient(circle at 50% 30%,rgba(20,26,38,.92),rgba(4,6,10,.97));backdrop-filter:blur(4px);
+        z-index:30;color:#fff;text-align:center;padding:24px;}
+      .mgf-overlay h1{font-size:clamp(26px,6vw,44px);margin:0 0 6px;letter-spacing:.5px;}
+      .mgf-overlay p{opacity:.7;margin:0 0 22px;font-size:14px;max-width:340px;}
+      .mgf-stat-row{display:flex;gap:22px;margin-bottom:26px;}
+      .mgf-stat{display:flex;flex-direction:column;align-items:center;}
+      .mgf-stat b{font-size:26px;color:var(--mgf-accent);}
+      .mgf-stat span{font-size:11px;opacity:.6;text-transform:uppercase;letter-spacing:1px;}
+      .mgf-primary{background:linear-gradient(135deg,var(--mgf-accent),#2aa88f);border:none;color:#04140f;font-weight:800;
+        font-size:16px;padding:14px 34px;border-radius:30px;cursor:pointer;box-shadow:0 8px 24px rgba(63,224,197,.35);}
+      .mgf-primary:active{transform:scale(.97);}
+      .mgf-ghost{margin-top:12px;background:none;border:none;color:rgba(255,255,255,.55);font-size:13px;cursor:pointer;text-decoration:underline;}
+      .mgf-loadbar{width:min(280px,70vw);height:6px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:18px;}
+      .mgf-loadbar-fill{height:100%;width:0%;background:var(--mgf-accent);transition:width .2s;}
+      .mgf-controls-hint{font-size:12px;opacity:.55;margin-top:10px;line-height:1.6;}
+      .mgf-touch{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:18px;z-index:12;pointer-events:none;}
+      .mgf-touch.hidden{display:none;}
+      .mgf-tbtn{pointer-events:auto;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.2);color:#fff;font-size:24px;display:flex;align-items:center;justify-content:center;
+        user-select:none;-webkit-tap-highlight-color:transparent;}
+      .mgf-tbtn:active{background:rgba(63,224,197,.35);}
+      .mgf-tgroup{display:flex;gap:14px;align-items:flex-end;}
+      .mgf-hidden{display:none !important;}
+      .mgf-badge{display:inline-block;background:rgba(63,224,197,.15);border:1px solid var(--mgf-accent);color:var(--mgf-accent);
+        font-size:11px;padding:3px 10px;border-radius:20px;margin-bottom:14px;letter-spacing:.5px;}
+    `;
+    document.head.appendChild(s);
+  }
+  _build() {
+    this.root.innerHTML = `
+      <div id="mgf-canvas-wrap"></div>
+      <div class="mgf-hud">
+        <div class="mgf-hud-left">
+          <div class="mgf-score" id="mgf-score">0</div>
+          <div class="mgf-sub" id="mgf-sub"></div>
+        </div>
+        <div class="mgf-hud-right">
+          <div class="mgf-btn-icon" id="mgf-mute">🔊</div>
+          <div class="mgf-btn-icon" id="mgf-pause">⏸</div>
+        </div>
+      </div>
+      <div class="mgf-overlay" id="mgf-loading">
+        <div class="mgf-badge">MiniGamesForever</div>
+        <h1 id="mgf-load-title">Loading</h1>
+        <p id="mgf-load-sub">Preparing the scene…</p>
+        <div class="mgf-loadbar"><div class="mgf-loadbar-fill" id="mgf-loadbar-fill"></div></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-start">
+        <div class="mgf-badge" id="mgf-start-badge">Original 3D Game</div>
+        <h1 id="mgf-start-title">Game</h1>
+        <p id="mgf-start-desc">Description</p>
+        <button class="mgf-primary" id="mgf-start-btn">▶ Play</button>
+        <div class="mgf-controls-hint" id="mgf-start-controls"></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-pausemenu">
+        <h1>Paused</h1>
+        <button class="mgf-primary" id="mgf-resume-btn">▶ Resume</button>
+        <button class="mgf-ghost" id="mgf-restart-btn2">Restart</button>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-gameover">
+        <h1 id="mgf-go-title">Game Over</h1>
+        <div class="mgf-stat-row" id="mgf-go-stats"></div>
+        <button class="mgf-primary" id="mgf-restart-btn">↻ Play Again</button>
+      </div>
+      <div class="mgf-touch mgf-hidden" id="mgf-touch">
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-left">◀</div>
+          <div class="mgf-tbtn" id="mgf-t-right">▶</div>
+        </div>
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-down">▾</div>
+          <div class="mgf-tbtn" id="mgf-t-up">▲</div>
+        </div>
+      </div>
+    `;
+    this.canvasWrap = document.getElementById('mgf-canvas-wrap');
+    this.el = {
+      score: document.getElementById('mgf-score'),
+      sub: document.getElementById('mgf-sub'),
+      mute: document.getElementById('mgf-mute'),
+      pause: document.getElementById('mgf-pause'),
+      loading: document.getElementById('mgf-loading'),
+      loadTitle: document.getElementById('mgf-load-title'),
+      loadSub: document.getElementById('mgf-load-sub'),
+      loadbar: document.getElementById('mgf-loadbar-fill'),
+      start: document.getElementById('mgf-start'),
+      startBadge: document.getElementById('mgf-start-badge'),
+      startTitle: document.getElementById('mgf-start-title'),
+      startDesc: document.getElementById('mgf-start-desc'),
+      startBtn: document.getElementById('mgf-start-btn'),
+      startControls: document.getElementById('mgf-start-controls'),
+      pausemenu: document.getElementById('mgf-pausemenu'),
+      resumeBtn: document.getElementById('mgf-resume-btn'),
+      restartBtn2: document.getElementById('mgf-restart-btn2'),
+      gameover: document.getElementById('mgf-gameover'),
+      goTitle: document.getElementById('mgf-go-title'),
+      goStats: document.getElementById('mgf-go-stats'),
+      restartBtn: document.getElementById('mgf-restart-btn'),
+      touch: document.getElementById('mgf-touch'),
+      tLeft: document.getElementById('mgf-t-left'),
+      tRight: document.getElementById('mgf-t-right'),
+      tUp: document.getElementById('mgf-t-up'),
+      tDown: document.getElementById('mgf-t-down'),
+    };
+  }
+  setLoadProgress(pct, label) {
+    this.el.loadbar.style.width = MGF.Utils.clamp(pct, 0, 100) + '%';
+    if (label) this.el.loadSub.textContent = label;
+  }
+  showLoading(title) { if (title) this.el.loadTitle.textContent = title; this.el.loading.classList.remove('mgf-hidden'); }
+  hideLoading() { this.el.loading.classList.add('mgf-hidden'); }
+  showStart({ badge, title, desc, controls }) {
+    this.el.startBadge.textContent = badge || 'Original 3D Game';
+    this.el.startTitle.textContent = title;
+    this.el.startDesc.textContent = desc;
+    this.el.startControls.textContent = controls || '';
+    this.el.start.classList.remove('mgf-hidden');
+  }
+  hideStart() { this.el.start.classList.add('mgf-hidden'); }
+  showPauseMenu() { this.el.pausemenu.classList.remove('mgf-hidden'); }
+  hidePauseMenu() { this.el.pausemenu.classList.add('mgf-hidden'); }
+  showGameOver(title, stats) {
+    this.el.goTitle.textContent = title || 'Game Over';
+    this.el.goStats.innerHTML = stats.map(s => `<div class="mgf-stat"><b>${s.value}</b><span>${s.label}</span></div>`).join('');
+    this.el.gameover.classList.remove('mgf-hidden');
+  }
+  hideGameOver() { this.el.gameover.classList.add('mgf-hidden'); }
+  setScore(v) { this.el.score.textContent = MGF.Utils.formatNum(v); }
+  setSub(s) { this.el.sub.textContent = s; }
+  enableTouchControls(showUpDown) {
+    if (!MGF.Utils.isMobile()) return;
+    this.el.touch.classList.remove('mgf-hidden');
+    if (!showUpDown) { this.el.tUp.classList.add('mgf-hidden'); this.el.tDown.classList.add('mgf-hidden'); }
+  }
+}
+
+/* ---------------------------- Core Engine ---------------------------- */
+MGF.Engine = class {
+  constructor(root, opts = {}) {
+    this.root = root;
+    this.ui = new MGF.UI(root, opts);
+    this.input = new MGF.Input();
+    this.audio = new MGF.Audio();
+    this.clock = new THREE.Clock();
+    this.paused = true;
+    this.started = false;
+    this._loopRunning = false;
+    this._quality = MGF.Utils.isMobile() ? 'medium' : 'high';
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: this._quality !== 'low', powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this._quality === 'low' ? 1 : 1.75));
+    this.renderer.shadowMap.enabled = this._quality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.ui.canvasWrap.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 500);
+
+    this._resize();
+    window.addEventListener('resize', () => this._resize());
+
+    // wire default HUD buttons
+    this.ui.el.pause.onclick = () => this.togglePause();
+    this.ui.el.mute.onclick = () => {
+      this.audio.muted = !this.audio.muted;
+      this.ui.el.mute.textContent = this.audio.muted ? '🔇' : '🔊';
+    };
+    this.ui.el.resumeBtn.onclick = () => this.togglePause();
+    this.ui.el.restartBtn2.onclick = () => this.restart();
+    this.ui.el.restartBtn.onclick = () => this.restart();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.started && !this.paused) this.togglePause();
+    });
+
+    this._loop = this._loop.bind(this);
+  }
+  _resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+  addDefaultLighting({ sunColor = 0xfff2d6, skyColor = 0x1a2536, intensity = 1.1, fogColor = 0x0a0e14, fogNear = 20, fogFar = 90 } = {}) {
+    this.scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
+    this.scene.background = new THREE.Color(fogColor);
+    const hemi = new THREE.HemisphereLight(0xbcd6ff, skyColor, 0.7);
+    this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(sunColor, intensity);
+    sun.position.set(-12, 20, 10);
+    if (this._quality !== 'low') {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this._quality === 'high' ? 1536 : 768, this._quality === 'high' ? 1536 : 768);
+      sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
+      sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
+      sun.shadow.camera.far = 60;
+      sun.shadow.bias = -0.0025;
+    }
+    this.scene.add(sun);
+    return { hemi, sun };
+  }
+  onStart(fn) { this._onStart = fn; return this; }
+  onUpdate(fn) { this._onUpdate = fn; return this; }
+  onRestart(fn) { this._onRestart = fn; return this; }
+  configureStartScreen(cfg) {
+    this.ui.showStart(cfg);
+    this.ui.el.startBtn.onclick = () => {
+      this.ui.hideStart();
+      this.audio._ensure();
+      this.start();
+    };
+  }
+  ready() { this.ui.hideLoading(); }
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.paused = false;
+    this.clock.start();
+    if (this._onStart) this._onStart();
+    if (!this._loopRunning) { this._loopRunning = true; this._loop(); }
+  }
+  restart() {
+    this.ui.hideGameOver();
+    this.ui.hidePauseMenu();
+    this.paused = false;
+    if (this._onRestart) this._onRestart();
+    this.clock.start();
+  }
+  togglePause() {
+    if (!this.started) return;
+    this.paused = !this.paused;
+    this.ui.el.pause.textContent = this.paused ? '▶' : '⏸';
+    if (this.paused) this.ui.showPauseMenu(); else this.ui.hidePauseMenu();
+  }
+  gameOver(title, stats) {
+    this.paused = true;
+    this.audio.gameOver();
+    this.ui.showGameOver(title, stats);
+  }
+  _loop() {
+    requestAnimationFrame(this._loop);
+    const dt = this.paused ? 0 : Math.min(this.clock.getDelta(), 0.05);
+    if (!this.paused && this._onUpdate) this._onUpdate(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+  quality() { return this._quality; }
+};
+</script>
+<script>
+/* Turbo Drift — original 3D racing game (MiniGamesForever)
+   Closed circuit, 4 AI opponents, 3-lap race, boost pads, drift-fed nitro meter. */
+(function () {
+  const root = document.getElementById('app');
+  const engine = new MGF.Engine(root, { accent: '#ff5f3f' });
+  engine.ui.showLoading('Turbo Drift');
+
+  const { scene, camera } = engine;
+  engine.addDefaultLighting({ fogColor: 0x0d1420, fogNear: 30, fogFar: 140, sunColor: 0xfff0d0, intensity: 1.15 });
+
+  const TOTAL_LAPS = 3;
+  const TRACK_HALF_WIDTH = 4.2;
+
+  // ---- Track path (closed loop) ----
+  const pts = [
+    [0, 0, -48], [39, 0, -54], [60, 0, -22], [51, 0, 18], [21, 0, 36],
+    [0, 0, 54], [-33, 0, 47], [-55, 0, 12], [-43, 0, -26], [-18, 0, -45],
+  ].map(p => new THREE.Vector3(p[0], p[1], p[2]));
+  const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.5);
+  const SAMPLES = 650;
+  const samplePts = curve.getSpacedPoints(SAMPLES);
+  const sampleTangents = [];
+  for (let i = 0; i < SAMPLES; i++) sampleTangents.push(curve.getTangentAt(i / SAMPLES));
+
+  function trackPointAt(u) {
+    u = ((u % 1) + 1) % 1;
+    return curve.getPointAt(u);
+  }
+  function trackTangentAt(u) {
+    u = ((u % 1) + 1) % 1;
+    return curve.getTangentAt(u);
+  }
+  function trackNormalAt(u) {
+    const t = trackTangentAt(u);
+    return new THREE.Vector3(-t.z, 0, t.x).normalize();
+  }
+
+  // Build road mesh as a ribbon
+  const roadShape = [];
+  const roadMat = MGF.Textures.material('road', '#3d4652', '#20252d', { roughness: 0.94 });
+  const roadGeom = new THREE.BufferGeometry();
+  const positions = [];
+  const uvs = [];
+  for (let i = 0; i <= SAMPLES; i++) {
+    const u = (i % SAMPLES) / SAMPLES;
+    const p = trackPointAt(u);
+    const n = trackNormalAt(u);
+    const left = p.clone().addScaledVector(n, TRACK_HALF_WIDTH);
+    const right = p.clone().addScaledVector(n, -TRACK_HALF_WIDTH);
+    positions.push(left.x, 0.02, left.z, right.x, 0.02, right.z);
+    uvs.push(0, i, 1, i);
+  }
+  const indices = [];
+  for (let i = 0; i < SAMPLES; i++) {
+    const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
+    indices.push(a, b, c, b, d, c);
+  }
+  roadGeom.setIndex(indices);
+  roadGeom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  roadGeom.computeVertexNormals();
+  const road = new THREE.Mesh(roadGeom, roadMat);
+  road.receiveShadow = true;
+  scene.add(road);
+
+  // side stripes
+  [1, -1].forEach((side) => {
+    const stripePts = [];
+    for (let i = 0; i <= SAMPLES; i++) {
+      const u = (i % SAMPLES) / SAMPLES;
+      const p = trackPointAt(u); const n = trackNormalAt(u);
+      const pt = p.clone().addScaledVector(n, side * (TRACK_HALF_WIDTH - 0.15));
+      stripePts.push(pt.x, 0.03, pt.z);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(stripePts, 3));
+    const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xffe08a }));
+    scene.add(line);
+  });
+
+  // ground plane + decor
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(340, 340), MGF.Textures.material('grid', '#1d3a26', '#0d1710', { roughness: 1 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.05; ground.receiveShadow = true;
+  scene.add(ground);
+  MGF.Textures.city(scene, { radius: 105, count: 55, palette: ['#151c29','#222c3d'], window: '#ffd23f', avoid: (x,z) => { let best=Infinity; for(let i=0;i<80;i++){ const q=trackPointAt(i/80); best=Math.min(best, Math.hypot(x-q.x,z-q.z)); } return best < 9; } });
+  for (let i = 0; i < 60; i++) {
+    const u = Math.random();
+    const p = trackPointAt(u); const n = trackNormalAt(u);
+    const side = Math.random() < 0.5 ? 1 : -1;
+    const pt = p.clone().addScaledVector(n, side * MGF.Utils.rand(8, 18));
+    const tree = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 1.2, 6), new THREE.MeshStandardMaterial({ color: 0x4a3520 }));
+    trunk.position.y = 0.6;
+    const leaves = new THREE.Mesh(new THREE.ConeGeometry(0.9, 1.8, 7), new THREE.MeshStandardMaterial({ color: 0x1f5c2e }));
+    leaves.position.y = 1.8; leaves.castShadow = true;
+    tree.add(trunk, leaves);
+    tree.position.copy(pt);
+    scene.add(tree);
+  }
+
+  // finish line
+  {
+    const p = trackPointAt(0), n = trackNormalAt(0);
+    const geom = new THREE.PlaneGeometry(TRACK_HALF_WIDTH * 2, 1.2);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.copy(p); mesh.position.y = 0.04;
+    const tangent = trackTangentAt(0);
+    mesh.rotation.z = Math.atan2(tangent.x, tangent.z);
+    scene.add(mesh);
+  }
+
+  function makeCar(color) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.5, 2.2), new THREE.MeshStandardMaterial({ color, map: MGF.Textures.canvas('metal', '#ffffff', '#333333'), roughness: 0.4, metalness: 0.4 }));
+    body.position.y = 0.45; body.castShadow = true;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 1.0), new THREE.MeshStandardMaterial({ color: 0x1a1e26, map: MGF.Textures.canvas('grid', '#1b2735', '#070b10'), roughness: 0.3 }));
+    cabin.position.set(0, 0.78, -0.1); cabin.castShadow = true;
+    g.add(body, cabin);
+    const wheelGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.24, 10);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+    [[-0.6, 0.28, 0.75], [0.6, 0.28, 0.75], [-0.6, 0.28, -0.75], [0.6, 0.28, -0.75]].forEach((p) => {
+      const w = new THREE.Mesh(wheelGeo, wheelMat);
+      w.rotation.z = Math.PI / 2;
+      w.position.set(p[0], p[1], p[2]);
+      w.castShadow = true;
+      g.add(w);
+    });
+    return g;
+  }
+
+  const player = { mesh: makeCar(0xff5f3f), u: 0, progress: 0, lateral: 0, speed: 0, lap: 0, nitro: 0, boosting: 0, finished: false };
+  scene.add(player.mesh);
+
+  const aiColors = [0x3fa0ff, 0xffd23f, 0x8a3fff, 0x3fffb0];
+  const aiCars = aiColors.map((c, i) => ({
+    mesh: makeCar(c), u: 0, progress: 0, lateral: [-2.5, 2.5, -1.1, 1.1][i], speed: 0,
+    baseSpeed: 0.145 + i * 0.004, lap: 0, wobblePhase: Math.random() * 10, finished: false,
+  }));
+  aiCars.forEach(c => scene.add(c.mesh));
+
+  // boost pads
+  const boostPool = [];
+  for (let i = 0; i < 8; i++) {
+    const u = (i + 0.5) / 8;
+    const lateral = MGF.Utils.choice([-2.4, 2.4, 0]);
+    const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.4, 0), new THREE.MeshStandardMaterial({ color: 0xff9f3f, emissive: 0x3a1a00, metalness: 0.5, roughness: 0.2 }));
+    scene.add(m);
+    boostPool.push({ mesh: m, u, lateral, active: true });
+  }
+
+  function placeOnTrack(obj, u, lateral, y) {
+    const p = trackPointAt(u);
+    const n = trackNormalAt(u);
+    const t = trackTangentAt(u);
+    const pos = p.clone().addScaledVector(n, lateral);
+    obj.mesh.position.set(pos.x, y !== undefined ? y : obj.mesh.position.y, pos.z);
+    obj.mesh.rotation.y = Math.atan2(t.x, t.z);
+  }
+
+  function resetRace() {
+    player.u = 0; player.progress = 0; player.lateral = 0; player.speed = 0; player.lap = 0; player.nitro = 0; player.boosting = 0; player.finished = false;
+    aiCars.forEach((c, i) => { c.u = 0; c.progress = 0; c.lateral = [-2.5, 2.5, -1.1, 1.1][i]; c.speed = 0; c.lap = 0; c.finished = false; });
+    boostPool.forEach(b => { b.active = true; b.mesh.visible = true; });
+    engine.ui.setScore(1);
+  }
+  resetRace();
+
+  engine.configureStartScreen({
+    badge: 'Original 3D Racing Game',
+    title: 'Turbo Drift',
+    desc: `Race 4 rival cars around a ${TOTAL_LAPS}-lap circuit. Grab orange nitro orbs, drift through corners to charge boost, and cross the line first.`,
+    controls: MGF.Utils.isMobile() ? 'Left/right buttons to steer · up to boost · down to brake' : 'A/D or ←/→ to steer · W/↑ or Space to boost · S/↓ to brake',
+  });
+  engine.ui.enableTouchControls(true);
+
+  const steer = { left: false, right: false, up: false, down: false };
+  engine.ui.el.tLeft.addEventListener('touchstart', () => steer.left = true); engine.ui.el.tLeft.addEventListener('touchend', () => steer.left = false);
+  engine.ui.el.tRight.addEventListener('touchstart', () => steer.right = true); engine.ui.el.tRight.addEventListener('touchend', () => steer.right = false);
+  engine.ui.el.tUp.addEventListener('touchstart', () => steer.up = true); engine.ui.el.tUp.addEventListener('touchend', () => steer.up = false);
+  engine.ui.el.tDown.addEventListener('touchstart', () => steer.down = true); engine.ui.el.tDown.addEventListener('touchend', () => steer.down = false);
+
+  const MAX_SPEED = 0.145, ACCEL = 0.09, BRAKE = 0.16, TURN_RATE = 5.4;
+  let raceOver = false, resultsShown = false;
+
+  engine.onUpdate((dt) => {
+    if (raceOver) return;
+    const left = engine.input.left() || steer.left;
+    const right = engine.input.right() || steer.right;
+    const boostKey = engine.input.up() || steer.up || engine.input.action();
+    const brake = engine.input.down_() || steer.down;
+
+    // steering + drift/nitro build
+    const curvatureIdx = Math.floor(((player.u % 1) + 1) % 1 * SAMPLES);
+    const nextTangent = sampleTangents[(curvatureIdx + 4) % SAMPLES];
+    const curTangent = sampleTangents[curvatureIdx];
+    const curvature = curTangent.angleTo(nextTangent);
+
+    if (left) player.lateral -= TURN_RATE * dt;
+    if (right) player.lateral += TURN_RATE * dt;
+    player.lateral = MGF.Utils.clamp(player.lateral, -TRACK_HALF_WIDTH + 0.6, TRACK_HALF_WIDTH - 0.6);
+
+    if ((left || right) && curvature > 0.02 && player.speed > MAX_SPEED * 0.5) {
+      player.nitro = Math.min(100, player.nitro + dt * 55);
+    }
+
+    // speed
+    let targetSpeed = MAX_SPEED;
+    if (brake) targetSpeed = MAX_SPEED * 0.35;
+    if (player.boosting > 0) targetSpeed = MAX_SPEED * 1.55;
+    player.speed = MGF.Utils.lerp(player.speed, targetSpeed, dt * (brake ? BRAKE : ACCEL) * 10);
+
+    if (boostKey && player.nitro >= 20 && player.boosting <= 0) {
+      player.boosting = 1.1;
+      player.nitro -= 20;
+      engine.audio.boost();
+    }
+    if (player.boosting > 0) player.boosting -= dt;
+
+    player.progress += (player.speed * dt) / 4;
+    player.u = player.progress % 1;
+    player.lap = Math.min(TOTAL_LAPS, Math.floor(player.progress));
+    if (player.progress >= TOTAL_LAPS) {
+      player.progress = TOTAL_LAPS;
+      player.u = 0.99999;
+      player.lap = TOTAL_LAPS;
+      player.finished = true;
+      raceOver = true;
+    }
+
+    placeOnTrack(player, player.u, player.lateral, 0.02);
+
+    // AI update
+    aiCars.forEach((c, idx) => {
+      if (c.finished) return;
+      c.wobblePhase += dt;
+      let targetLateral = Math.sin(c.wobblePhase * (0.45 + idx * 0.03)) * 2.1;
+      // Simple traffic avoidance: move sideways when another car is too close.
+      aiCars.forEach((other) => {
+        if (other === c || other.finished) return;
+        const gap = other.progress - c.progress;
+        if (Math.abs(gap) < 0.035 && Math.abs(other.lateral - c.lateral) < 1.4) {
+          targetLateral += c.lateral <= other.lateral ? -1.5 : 1.5;
+        }
+      });
+      targetLateral = MGF.Utils.clamp(targetLateral, -TRACK_HALF_WIDTH + 0.75, TRACK_HALF_WIDTH - 0.75);
+      c.lateral = MGF.Utils.lerp(c.lateral, targetLateral, Math.min(1, dt * 1.8));
+      const pace = 1 + Math.min(player.progress / TOTAL_LAPS, 1) * 0.035;
+      c.progress += (c.baseSpeed * pace * dt) / 4;
+      c.lap = Math.min(TOTAL_LAPS, Math.floor(c.progress));
+      if (c.progress >= TOTAL_LAPS) { c.progress = TOTAL_LAPS; c.u = 0.99999; c.lap = TOTAL_LAPS; c.finished = true; }
+      else c.u = c.progress % 1;
+      placeOnTrack(c, c.u, c.lateral, 0.02);
+    });
+
+    // boost pad pickup
+    boostPool.forEach((b) => {
+      if (!b.active) return;
+      b.mesh.rotation.y += dt * 3;
+      const p = trackPointAt(b.u).addScaledVector(trackNormalAt(b.u), b.lateral);
+      b.mesh.position.set(p.x, 0.5, p.z);
+      const d = player.mesh.position.distanceTo(new THREE.Vector3(p.x, player.mesh.position.y, p.z));
+      if (d < 1.3) { b.active = false; b.mesh.visible = false; player.nitro = Math.min(100, player.nitro + 35); engine.audio.coin(); }
+    });
+
+    // camera chase
+    const camBack = trackTangentAt(player.u).clone().multiplyScalar(-6);
+    const desired = player.mesh.position.clone().add(camBack).add(new THREE.Vector3(0, 3.2, 0));
+    camera.position.lerp(desired, dt * 5);
+    const lookAt = player.mesh.position.clone().addScaledVector(trackTangentAt(player.u), 4);
+    camera.lookAt(lookAt.x, 1, lookAt.z);
+
+    // placement calc
+    const allProgress = [{ id: 'you', v: player.progress }, ...aiCars.map((c, i) => ({ id: i, v: c.progress }))];
+    allProgress.sort((a, b) => b.v - a.v);
+    const place = allProgress.findIndex(a => a.id === 'you') + 1;
+    const ordinal = place === 1 ? 'st' : place === 2 ? 'nd' : place === 3 ? 'rd' : 'th';
+    const shownLap = player.finished ? TOTAL_LAPS : Math.min(Math.floor(player.progress) + 1, TOTAL_LAPS);
+    engine.ui.setScore(place + ordinal);
+    engine.ui.setSub(`Lap ${shownLap}/${TOTAL_LAPS} · Nitro ${Math.floor(player.nitro)}%${player.boosting > 0 ? ' · BOOST' : ''}`);
+
+    if (raceOver && !resultsShown) {
+      resultsShown = true;
+      engine.gameOver(place === 1 ? 'You Won the Race!' : 'Race Finished', [
+        { value: place + (place === 1 ? 'st' : place === 2 ? 'nd' : place === 3 ? 'rd' : 'th'), label: 'Placement' },
+        { value: TOTAL_LAPS, label: 'Laps' },
+      ]);
+    }
+  });
+
+  engine.onRestart(() => { raceOver = false; resultsShown = false; resetRace(); });
+  engine.ready();
+})();
+</script>
+<script>
+(function(){
+  const lock=document.getElementById('mgf-landscape-lock');
+  const btn=document.getElementById('mgf-landscape-btn');
+  async function landscape(){
+    try{ if(document.documentElement.requestFullscreen && !document.fullscreenElement) await document.documentElement.requestFullscreen(); }catch(e){}
+    try{ if(screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); }catch(e){}
+  }
+  if(btn) btn.addEventListener('click',landscape);
+  window.addEventListener('resize',()=>{ if(window.innerWidth>window.innerHeight && lock) lock.style.display='none'; });
+})();
+</script>
+</body>
+</html>

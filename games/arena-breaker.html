@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Arena Breaker — MiniGamesForever</title>
+<meta name="description" content="Survive endless waves of bots in a glowing arena." />
+<link rel="icon" href="data:,">
+<style>html,body{margin:0;padding:0;background:#0a0e14;}</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ==========================================================================
+   MiniGamesForever — Shared 3D Game Engine (MGF)
+   Reusable across every game: input, audio, HUD/UI, loop, utils.
+   Depends only on THREE (global, r128 UMD build).
+   ========================================================================== */
+
+const MGF = {};
+
+/* ---------------------------- Utils -------------------------------- */
+MGF.Textures = {
+  canvas(kind = 'grid', a = '#3fe0c5', b = '#0a0e14', size = 128) {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d'); x.fillStyle = b; x.fillRect(0, 0, size, size);
+    x.globalAlpha = 0.9;
+    if (kind === 'grid') {
+      x.strokeStyle = a; x.lineWidth = 2;
+      for (let i = 0; i <= size; i += 16) { x.beginPath(); x.moveTo(i,0); x.lineTo(i,size); x.stroke(); x.beginPath(); x.moveTo(0,i); x.lineTo(size,i); x.stroke(); }
+    } else if (kind === 'stone') {
+      for (let y=0;y<size;y+=24) for (let xx=0;xx<size;xx+=32) { const off=((y/24)%2)*16; x.fillStyle=((xx+y)/8)%2? a:b; x.fillRect(xx-off,y,30,20); }
+    } else if (kind === 'road') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let i=-size;i<size*2;i+=28){ x.fillRect(i,0,7,size); }
+    } else if (kind === 'windows') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let yy=8;yy<size;yy+=20) for(let xx=8;xx<size;xx+=18) x.fillRect(xx,yy,9,7);
+    } else if (kind === 'metal') {
+      x.fillStyle=b; x.fillRect(0,0,size,size); x.strokeStyle=a; x.lineWidth=3;
+      for(let i=0;i<size;i+=20){x.beginPath();x.moveTo(i,0);x.lineTo(i,size);x.stroke();}
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2,2); t.anisotropy = 4;
+    return t;
+  },
+  material(kind, a, b, props={}) { return new THREE.MeshStandardMaterial({ ...props, map: MGF.Textures.canvas(kind,a,b) }); },
+  city(scene, {radius=45, count=28, palette=['#15233a','#1d3150'], window='#39ffce', avoid=null}={}) {
+    const group = new THREE.Group();
+    let made = 0, tries = 0;
+    while (made < count && tries++ < count * 30) {
+      const a=Math.random()*Math.PI*2, r=radius*MGF.Utils.rand(0.72,1);
+      const x=Math.cos(a)*r, z=Math.sin(a)*r;
+      if (avoid && avoid(x,z)) continue;
+      const w=MGF.Utils.rand(2.5,5.5), h=MGF.Utils.rand(3,11), d=MGF.Utils.rand(2.5,5.5);
+      const mat=MGF.Textures.material('windows',window,MGF.Utils.choice(palette),{roughness:.75,metalness:.1});
+      const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);
+      b.position.set(x,h/2,z); b.rotation.y=Math.random()*Math.PI; b.castShadow=true; b.receiveShadow=true; group.add(b); made++;
+    }
+    scene.add(group); return group;
+  }
+};
+
+MGF.Utils = {
+  clamp: (v, a, b) => Math.max(a, Math.min(b, v)),
+  lerp: (a, b, t) => a + (b - a) * t,
+  rand: (a, b) => a + Math.random() * (b - a),
+  randInt: (a, b) => Math.floor(MGF.Utils.rand(a, b + 1)),
+  choice: (arr) => arr[Math.floor(Math.random() * arr.length)],
+  aabbIntersect: (a, b) => {
+    return (
+      Math.abs(a.x - b.x) * 2 < (a.w + b.w) &&
+      Math.abs(a.y - b.y) * 2 < (a.h + b.h) &&
+      Math.abs(a.z - b.z) * 2 < (a.d + b.d)
+    );
+  },
+  isMobile: () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth < 820,
+  formatNum: (n) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+};
+
+/* ---------------------------- Object Pool ---------------------------- */
+MGF.Pool = class {
+  constructor(factory, resetFn) {
+    this.factory = factory;
+    this.resetFn = resetFn;
+    this.free = [];
+    this.active = new Set();
+  }
+  spawn() {
+    let obj = this.free.pop();
+    if (!obj) obj = this.factory();
+    this.resetFn(obj);
+    this.active.add(obj);
+    return obj;
+  }
+  despawn(obj) {
+    if (!this.active.has(obj)) return;
+    this.active.delete(obj);
+    this.free.push(obj);
+  }
+  forEach(fn) { this.active.forEach(fn); }
+};
+
+/* ---------------------------- Input Manager ---------------------------- */
+MGF.Input = class {
+  constructor() {
+    this.keys = {};
+    this.swipe = null; // {dx,dy}
+    this.tapAction = false;
+    this.virtual = { left: false, right: false, up: false, down: false, action: false };
+    this._touchStart = null;
+
+    window.addEventListener('keydown', (e) => {
+      this.keys[e.code] = true;
+      if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
+
+    window.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      this._touchStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+    }, { passive: true });
+
+    window.addEventListener('touchend', (e) => {
+      if (!this._touchStart) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - this._touchStart.x;
+      const dy = t.clientY - this._touchStart.y;
+      const dt = Date.now() - this._touchStart.time;
+      if (Math.abs(dx) < 24 && Math.abs(dy) < 24 && dt < 300) {
+        this.tapAction = true;
+      } else if (Math.abs(dx) > Math.abs(dy)) {
+        this.swipe = { dir: dx > 0 ? 'right' : 'left' };
+      } else {
+        this.swipe = { dir: dy > 0 ? 'down' : 'up' };
+      }
+      this._touchStart = null;
+    }, { passive: true });
+  }
+  down(code) { return !!this.keys[code]; }
+  left() { return this.down('ArrowLeft') || this.down('KeyA') || this.virtual.left; }
+  right() { return this.down('ArrowRight') || this.down('KeyD') || this.virtual.right; }
+  up() { return this.down('ArrowUp') || this.down('KeyW') || this.virtual.up; }
+  down_() { return this.down('ArrowDown') || this.down('KeyS') || this.virtual.down; }
+  action() { return this.down('Space') || this.virtual.action; }
+  consumeSwipe() { const s = this.swipe; this.swipe = null; return s; }
+  consumeTap() { const t = this.tapAction; this.tapAction = false; return t; }
+};
+
+/* ---------------------------- Audio (procedural, no external assets) ---------------------------- */
+MGF.Audio = class {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  _ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  beep(freq = 440, dur = 0.1, type = 'sine', vol = 0.15, sweep = 0) {
+    if (this.muted) return;
+    try {
+      this._ensure();
+      const t0 = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (sweep) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq + sweep), t0 + dur);
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur);
+    } catch (e) {}
+  }
+  jump() { this.beep(420, 0.12, 'triangle', 0.15, 260); }
+  coin() { this.beep(880, 0.09, 'square', 0.12, 400); }
+  hit() { this.beep(120, 0.2, 'sawtooth', 0.2, -60); }
+  boost() { this.beep(200, 0.25, 'sawtooth', 0.15, 500); }
+  gameOver() { this.beep(200, 0.5, 'sawtooth', 0.18, -150); }
+  select() { this.beep(600, 0.06, 'square', 0.1, 0); }
+};
+
+/* ---------------------------- UI Overlay ---------------------------- */
+MGF.UI = class {
+  constructor(root, opts) {
+    this.root = root;
+    this.opts = opts || {};
+    this._injectStyle();
+    this._build();
+  }
+  _injectStyle() {
+    if (document.getElementById('mgf-style')) return;
+    const s = document.createElement('style');
+    s.id = 'mgf-style';
+    s.textContent = `
+      :root{ --mgf-accent:${this.opts.accent || '#3fe0c5'}; --mgf-bg:#0a0e14; }
+      *{box-sizing:border-box;}
+      body{margin:0;background:var(--mgf-bg);overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;}
+      #mgf-canvas-wrap{position:fixed;inset:0;}
+      canvas{display:block;width:100%;height:100%;touch-action:none;}
+      .mgf-hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;
+        padding:14px 16px;pointer-events:none;z-index:10;font-weight:700;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.6);}
+      .mgf-hud-left{display:flex;flex-direction:column;gap:4px;}
+      .mgf-score{font-size:22px;letter-spacing:.5px;}
+      .mgf-sub{font-size:12px;opacity:.75;font-weight:500;}
+      .mgf-btn-icon{pointer-events:auto;width:38px;height:38px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
+        background:rgba(20,24,32,.55);backdrop-filter:blur(6px);color:#fff;font-size:17px;display:flex;align-items:center;
+        justify-content:center;cursor:pointer;margin-left:8px;}
+      .mgf-hud-right{display:flex;pointer-events:auto;}
+      .mgf-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;
+        background:radial-gradient(circle at 50% 30%,rgba(20,26,38,.92),rgba(4,6,10,.97));backdrop-filter:blur(4px);
+        z-index:30;color:#fff;text-align:center;padding:24px;}
+      .mgf-overlay h1{font-size:clamp(26px,6vw,44px);margin:0 0 6px;letter-spacing:.5px;}
+      .mgf-overlay p{opacity:.7;margin:0 0 22px;font-size:14px;max-width:340px;}
+      .mgf-stat-row{display:flex;gap:22px;margin-bottom:26px;}
+      .mgf-stat{display:flex;flex-direction:column;align-items:center;}
+      .mgf-stat b{font-size:26px;color:var(--mgf-accent);}
+      .mgf-stat span{font-size:11px;opacity:.6;text-transform:uppercase;letter-spacing:1px;}
+      .mgf-primary{background:linear-gradient(135deg,var(--mgf-accent),#2aa88f);border:none;color:#04140f;font-weight:800;
+        font-size:16px;padding:14px 34px;border-radius:30px;cursor:pointer;box-shadow:0 8px 24px rgba(63,224,197,.35);}
+      .mgf-primary:active{transform:scale(.97);}
+      .mgf-ghost{margin-top:12px;background:none;border:none;color:rgba(255,255,255,.55);font-size:13px;cursor:pointer;text-decoration:underline;}
+      .mgf-loadbar{width:min(280px,70vw);height:6px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:18px;}
+      .mgf-loadbar-fill{height:100%;width:0%;background:var(--mgf-accent);transition:width .2s;}
+      .mgf-controls-hint{font-size:12px;opacity:.55;margin-top:10px;line-height:1.6;}
+      .mgf-touch{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:18px;z-index:12;pointer-events:none;}
+      .mgf-touch.hidden{display:none;}
+      .mgf-tbtn{pointer-events:auto;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.2);color:#fff;font-size:24px;display:flex;align-items:center;justify-content:center;
+        user-select:none;-webkit-tap-highlight-color:transparent;}
+      .mgf-tbtn:active{background:rgba(63,224,197,.35);}
+      .mgf-tgroup{display:flex;gap:14px;align-items:flex-end;}
+      .mgf-hidden{display:none !important;}
+      .mgf-badge{display:inline-block;background:rgba(63,224,197,.15);border:1px solid var(--mgf-accent);color:var(--mgf-accent);
+        font-size:11px;padding:3px 10px;border-radius:20px;margin-bottom:14px;letter-spacing:.5px;}
+    `;
+    document.head.appendChild(s);
+  }
+  _build() {
+    this.root.innerHTML = `
+      <div id="mgf-canvas-wrap"></div>
+      <div class="mgf-hud">
+        <div class="mgf-hud-left">
+          <div class="mgf-score" id="mgf-score">0</div>
+          <div class="mgf-sub" id="mgf-sub"></div>
+        </div>
+        <div class="mgf-hud-right">
+          <div class="mgf-btn-icon" id="mgf-mute">🔊</div>
+          <div class="mgf-btn-icon" id="mgf-pause">⏸</div>
+        </div>
+      </div>
+      <div class="mgf-overlay" id="mgf-loading">
+        <div class="mgf-badge">MiniGamesForever</div>
+        <h1 id="mgf-load-title">Loading</h1>
+        <p id="mgf-load-sub">Preparing the scene…</p>
+        <div class="mgf-loadbar"><div class="mgf-loadbar-fill" id="mgf-loadbar-fill"></div></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-start">
+        <div class="mgf-badge" id="mgf-start-badge">Original 3D Game</div>
+        <h1 id="mgf-start-title">Game</h1>
+        <p id="mgf-start-desc">Description</p>
+        <button class="mgf-primary" id="mgf-start-btn">▶ Play</button>
+        <div class="mgf-controls-hint" id="mgf-start-controls"></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-pausemenu">
+        <h1>Paused</h1>
+        <button class="mgf-primary" id="mgf-resume-btn">▶ Resume</button>
+        <button class="mgf-ghost" id="mgf-restart-btn2">Restart</button>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-gameover">
+        <h1 id="mgf-go-title">Game Over</h1>
+        <div class="mgf-stat-row" id="mgf-go-stats"></div>
+        <button class="mgf-primary" id="mgf-restart-btn">↻ Play Again</button>
+      </div>
+      <div class="mgf-touch mgf-hidden" id="mgf-touch">
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-left">◀</div>
+          <div class="mgf-tbtn" id="mgf-t-right">▶</div>
+        </div>
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-down">▾</div>
+          <div class="mgf-tbtn" id="mgf-t-up">▲</div>
+        </div>
+      </div>
+    `;
+    this.canvasWrap = document.getElementById('mgf-canvas-wrap');
+    this.el = {
+      score: document.getElementById('mgf-score'),
+      sub: document.getElementById('mgf-sub'),
+      mute: document.getElementById('mgf-mute'),
+      pause: document.getElementById('mgf-pause'),
+      loading: document.getElementById('mgf-loading'),
+      loadTitle: document.getElementById('mgf-load-title'),
+      loadSub: document.getElementById('mgf-load-sub'),
+      loadbar: document.getElementById('mgf-loadbar-fill'),
+      start: document.getElementById('mgf-start'),
+      startBadge: document.getElementById('mgf-start-badge'),
+      startTitle: document.getElementById('mgf-start-title'),
+      startDesc: document.getElementById('mgf-start-desc'),
+      startBtn: document.getElementById('mgf-start-btn'),
+      startControls: document.getElementById('mgf-start-controls'),
+      pausemenu: document.getElementById('mgf-pausemenu'),
+      resumeBtn: document.getElementById('mgf-resume-btn'),
+      restartBtn2: document.getElementById('mgf-restart-btn2'),
+      gameover: document.getElementById('mgf-gameover'),
+      goTitle: document.getElementById('mgf-go-title'),
+      goStats: document.getElementById('mgf-go-stats'),
+      restartBtn: document.getElementById('mgf-restart-btn'),
+      touch: document.getElementById('mgf-touch'),
+      tLeft: document.getElementById('mgf-t-left'),
+      tRight: document.getElementById('mgf-t-right'),
+      tUp: document.getElementById('mgf-t-up'),
+      tDown: document.getElementById('mgf-t-down'),
+    };
+  }
+  setLoadProgress(pct, label) {
+    this.el.loadbar.style.width = MGF.Utils.clamp(pct, 0, 100) + '%';
+    if (label) this.el.loadSub.textContent = label;
+  }
+  showLoading(title) { if (title) this.el.loadTitle.textContent = title; this.el.loading.classList.remove('mgf-hidden'); }
+  hideLoading() { this.el.loading.classList.add('mgf-hidden'); }
+  showStart({ badge, title, desc, controls }) {
+    this.el.startBadge.textContent = badge || 'Original 3D Game';
+    this.el.startTitle.textContent = title;
+    this.el.startDesc.textContent = desc;
+    this.el.startControls.textContent = controls || '';
+    this.el.start.classList.remove('mgf-hidden');
+  }
+  hideStart() { this.el.start.classList.add('mgf-hidden'); }
+  showPauseMenu() { this.el.pausemenu.classList.remove('mgf-hidden'); }
+  hidePauseMenu() { this.el.pausemenu.classList.add('mgf-hidden'); }
+  showGameOver(title, stats) {
+    this.el.goTitle.textContent = title || 'Game Over';
+    this.el.goStats.innerHTML = stats.map(s => `<div class="mgf-stat"><b>${s.value}</b><span>${s.label}</span></div>`).join('');
+    this.el.gameover.classList.remove('mgf-hidden');
+  }
+  hideGameOver() { this.el.gameover.classList.add('mgf-hidden'); }
+  setScore(v) { this.el.score.textContent = MGF.Utils.formatNum(v); }
+  setSub(s) { this.el.sub.textContent = s; }
+  enableTouchControls(showUpDown) {
+    if (!MGF.Utils.isMobile()) return;
+    this.el.touch.classList.remove('mgf-hidden');
+    if (!showUpDown) { this.el.tUp.classList.add('mgf-hidden'); this.el.tDown.classList.add('mgf-hidden'); }
+  }
+}
+
+/* ---------------------------- Core Engine ---------------------------- */
+MGF.Engine = class {
+  constructor(root, opts = {}) {
+    this.root = root;
+    this.ui = new MGF.UI(root, opts);
+    this.input = new MGF.Input();
+    this.audio = new MGF.Audio();
+    this.clock = new THREE.Clock();
+    this.paused = true;
+    this.started = false;
+    this._loopRunning = false;
+    this._quality = MGF.Utils.isMobile() ? 'medium' : 'high';
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: this._quality !== 'low', powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this._quality === 'low' ? 1 : 1.75));
+    this.renderer.shadowMap.enabled = this._quality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.ui.canvasWrap.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 500);
+
+    this._resize();
+    window.addEventListener('resize', () => this._resize());
+
+    // wire default HUD buttons
+    this.ui.el.pause.onclick = () => this.togglePause();
+    this.ui.el.mute.onclick = () => {
+      this.audio.muted = !this.audio.muted;
+      this.ui.el.mute.textContent = this.audio.muted ? '🔇' : '🔊';
+    };
+    this.ui.el.resumeBtn.onclick = () => this.togglePause();
+    this.ui.el.restartBtn2.onclick = () => this.restart();
+    this.ui.el.restartBtn.onclick = () => this.restart();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.started && !this.paused) this.togglePause();
+    });
+
+    this._loop = this._loop.bind(this);
+  }
+  _resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+  addDefaultLighting({ sunColor = 0xfff2d6, skyColor = 0x1a2536, intensity = 1.1, fogColor = 0x0a0e14, fogNear = 20, fogFar = 90 } = {}) {
+    this.scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
+    this.scene.background = new THREE.Color(fogColor);
+    const hemi = new THREE.HemisphereLight(0xbcd6ff, skyColor, 0.7);
+    this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(sunColor, intensity);
+    sun.position.set(-12, 20, 10);
+    if (this._quality !== 'low') {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this._quality === 'high' ? 1536 : 768, this._quality === 'high' ? 1536 : 768);
+      sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
+      sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
+      sun.shadow.camera.far = 60;
+      sun.shadow.bias = -0.0025;
+    }
+    this.scene.add(sun);
+    return { hemi, sun };
+  }
+  onStart(fn) { this._onStart = fn; return this; }
+  onUpdate(fn) { this._onUpdate = fn; return this; }
+  onRestart(fn) { this._onRestart = fn; return this; }
+  configureStartScreen(cfg) {
+    this.ui.showStart(cfg);
+    this.ui.el.startBtn.onclick = () => {
+      this.ui.hideStart();
+      this.audio._ensure();
+      this.start();
+    };
+  }
+  ready() { this.ui.hideLoading(); }
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.paused = false;
+    this.clock.start();
+    if (this._onStart) this._onStart();
+    if (!this._loopRunning) { this._loopRunning = true; this._loop(); }
+  }
+  restart() {
+    this.ui.hideGameOver();
+    this.ui.hidePauseMenu();
+    this.paused = false;
+    if (this._onRestart) this._onRestart();
+    this.clock.start();
+  }
+  togglePause() {
+    if (!this.started) return;
+    this.paused = !this.paused;
+    this.ui.el.pause.textContent = this.paused ? '▶' : '⏸';
+    if (this.paused) this.ui.showPauseMenu(); else this.ui.hidePauseMenu();
+  }
+  gameOver(title, stats) {
+    this.paused = true;
+    this.audio.gameOver();
+    this.ui.showGameOver(title, stats);
+  }
+  _loop() {
+    requestAnimationFrame(this._loop);
+    const dt = this.paused ? 0 : Math.min(this.clock.getDelta(), 0.05);
+    if (!this.paused && this._onUpdate) this._onUpdate(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+  quality() { return this._quality; }
+};
+</script>
+<script>
+/* Arena Breaker — original 3D battle arena (MiniGamesForever)
+   Free movement, auto-targeting blaster, waves of bots, health pickups, non-graphic combat. */
+(function () {
+  const root = document.getElementById('app');
+  const engine = new MGF.Engine(root, { accent: '#ff4f81' });
+  engine.ui.showLoading('Arena Breaker');
+
+  const { scene, camera } = engine;
+  engine.addDefaultLighting({ fogColor: 0x120a16, fogNear: 18, fogFar: 60, sunColor: 0xffe0f0, intensity: 1.1 });
+
+  const ARENA_R = 14;
+
+  const floor = new THREE.Mesh(new THREE.CylinderGeometry(ARENA_R, ARENA_R, 0.4, 40), new THREE.MeshStandardMaterial({ color: 0x1c1524, roughness: 0.85 }));
+  floor.position.y = -0.2; floor.receiveShadow = true;
+  floor.material = MGF.Textures.material('metal', '#5d4a6f', '#17121f', { roughness:.85 });
+  scene.add(floor);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(ARENA_R, 0.15, 8, 48), new THREE.MeshStandardMaterial({ color: 0xff4f81, emissive: 0x4a0f22, roughness: 0.3 }));
+  ring.rotation.x = Math.PI / 2; ring.position.y = 0.02;
+  scene.add(ring);
+
+  // cover pillars
+  const pillars = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const r = 7.5;
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, 2.2, 8), new THREE.MeshStandardMaterial({ color: 0x2a2035, roughness: 0.7 }));
+    p.position.set(Math.cos(a) * r, 1.1, Math.sin(a) * r);
+    p.castShadow = true; p.receiveShadow = true;
+    scene.add(p);
+    pillars.push({ x: p.position.x, z: p.position.z, r: 0.85 });
+  }
+
+  const player = new THREE.Group();
+  const pBody = new THREE.Mesh(new THREE.SphereGeometry(0.45, 12, 10), new THREE.MeshStandardMaterial({ color: 0xff4f81, emissive: 0x4a0f22, roughness: 0.4 }));
+  pBody.scale.set(1, 1.7, 1);
+  pBody.position.y = 1.0; pBody.castShadow = true;
+  const pHead = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }));
+  pHead.position.y = 1.7; pHead.castShadow = true;
+  player.add(pBody, pHead);
+  scene.add(player);
+  pBody.material.map = MGF.Textures.canvas('metal', '#ff4f81', '#401329'); pBody.material.needsUpdate = true;
+  pHead.material.map = MGF.Textures.canvas('metal', '#ffffff', '#4b5563'); pHead.material.needsUpdate = true;
+  // Futuristic arena skyline
+  MGF.Textures.city(scene, { radius: 32, count: 24, palette: ['#17152a','#242040'], window: '#ff4f81' });
+
+  const state = { hp: 100, maxHp: 100, score: 0, wave: 1, alive: true, fireCd: 0, waveBreakT: 0, enemiesLeftInWave: 0 };
+
+  const bulletPool = new MGF.Pool(() => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshStandardMaterial({ color: 0xfff06a, emissive: 0x776000 }));
+    scene.add(m);
+    return { mesh: m, vx: 0, vz: 0, life: 0, dmg: 0 };
+  }, (b) => { b.mesh.visible = true; });
+
+  function makeBot(color) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 10), new THREE.MeshStandardMaterial({ color, roughness: 0.5 }));
+    body.scale.set(1, 1.6, 1);
+    body.position.y = 0.85; body.castShadow = true;
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xff2222 }));
+    eye.position.set(0, 1.35, 0.3);
+    g.add(body, eye);
+    return g;
+  }
+  const botPool = new MGF.Pool(() => {
+    const mesh = makeBot(0x6a4fd6);
+    scene.add(mesh);
+    return { mesh, hp: 0, maxHp: 0, speed: 0, alive: false };
+  }, (b) => { b.mesh.visible = true; });
+
+  const healthPool = new MGF.Pool(() => {
+    const m = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), new THREE.MeshStandardMaterial({ color: 0x4aff8a, emissive: 0x0a3a1a }));
+    scene.add(m);
+    return { mesh: m, active: true };
+  }, (h) => { h.mesh.visible = true; });
+
+  function spawnWave(n) {
+    state.enemiesLeftInWave = n;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const b = botPool.spawn();
+      b.mesh.position.set(Math.cos(a) * (ARENA_R - 0.6), 0, Math.sin(a) * (ARENA_R - 0.6));
+      b.hp = b.maxHp = 20 + state.wave * 4;
+      b.speed = 1.5 + Math.min(state.wave * 0.08, 2.2);
+      b.alive = true;
+    }
+  }
+
+  function resetGame() {
+    state.hp = 100; state.score = 0; state.wave = 1; state.alive = true; state.fireCd = 0; state.waveBreakT = 0;
+    player.position.set(0, 0, 0);
+    [bulletPool, botPool, healthPool].forEach(p => p.active.forEach(o => p.despawn(o)));
+    spawnWave(4);
+    engine.ui.setScore(0);
+  }
+
+  engine.configureStartScreen({
+    badge: 'Original 3D Battle Arena',
+    title: 'Arena Breaker',
+    desc: 'Survive endless waves of bots in a glowing arena. Move to dodge — your blaster auto-fires at the nearest threat. Grab green orbs to heal.',
+    controls: MGF.Utils.isMobile() ? 'Use the on-screen pad to move around the arena' : 'WASD or arrow keys to move',
+  });
+  engine.ui.enableTouchControls(true);
+  // Mobile shoot button: explicit player-controlled firing instead of automatic fire.
+  const shootBtn = document.createElement('button');
+  shootBtn.type = 'button';
+  shootBtn.textContent = '🎯 SHOOT';
+  shootBtn.style.cssText = 'position:fixed;right:18px;bottom:96px;z-index:15;width:64px;height:64px;border-radius:18px;border:1px solid rgba(255,255,255,.25);background:rgba(255,79,129,.35);backdrop-filter:blur(8px);color:#fff;font-weight:800;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,.25);user-select:none;-webkit-tap-highlight-color:transparent;';
+  root.appendChild(shootBtn);
+  let shootHeld = false;
+  const setShoot = (v) => { shootHeld = v; shootBtn.style.transform = v ? 'scale(.94)' : 'scale(1)'; };
+  shootBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); setShoot(true); });
+  ['pointerup','pointercancel','pointerleave'].forEach(ev => shootBtn.addEventListener(ev, () => setShoot(false)));
+  const move = { left: false, right: false, up: false, down: false };
+  const bind = (el, key) => {
+    el.addEventListener('touchstart', () => move[key] = true);
+    el.addEventListener('touchend', () => move[key] = false);
+  };
+  bind(engine.ui.el.tLeft, 'left'); bind(engine.ui.el.tRight, 'right');
+  bind(engine.ui.el.tUp, 'up'); bind(engine.ui.el.tDown, 'down');
+
+  function dist2(ax, az, bx, bz) { const dx = ax - bx, dz = az - bz; return dx * dx + dz * dz; }
+
+  engine.onUpdate((dt) => {
+    if (!state.alive) return;
+
+    if (state.waveBreakT > 0) {
+      state.waveBreakT -= dt;
+      if (state.waveBreakT <= 0) { state.wave++; spawnWave(4 + Math.floor(state.wave * 1.6)); }
+    }
+
+    // movement
+    let mx = 0, mz = 0;
+    if (engine.input.left() || move.left) mx -= 1;
+    if (engine.input.right() || move.right) mx += 1;
+    if (engine.input.up() || move.up) mz -= 1;
+    if (engine.input.down_() || move.down) mz += 1;
+    const len = Math.hypot(mx, mz);
+    if (len > 0) {
+      mx /= len; mz /= len;
+      const speed = 6.2;
+      let nx = player.position.x + mx * speed * dt;
+      let nz = player.position.z + mz * speed * dt;
+      // arena bound
+      const r = Math.hypot(nx, nz);
+      if (r > ARENA_R - 0.6) { nx *= (ARENA_R - 0.6) / r; nz *= (ARENA_R - 0.6) / r; }
+      // pillar collision
+      let blocked = false;
+      for (const p of pillars) { if (dist2(nx, nz, p.x, p.z) < (p.r + 0.5) * (p.r + 0.5)) { blocked = true; break; } }
+      if (!blocked) { player.position.x = nx; player.position.z = nz; }
+      player.rotation.y = Math.atan2(mx, mz);
+    }
+
+    // Player-controlled fire
+    state.fireCd -= dt;
+    let nearest = null, nearestD = Infinity;
+    botPool.forEach((b) => { if (!b.alive) return; const d = dist2(player.position.x, player.position.z, b.mesh.position.x, b.mesh.position.z); if (d < nearestD) { nearestD = d; nearest = b; } });
+    const wantsFire = shootHeld || engine.input.action();
+    if (nearest && wantsFire && state.fireCd <= 0 && nearestD < 100) {
+      state.fireCd = 0.28;
+      const dx = nearest.mesh.position.x - player.position.x, dz = nearest.mesh.position.z - player.position.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const bullet = bulletPool.spawn();
+      bullet.mesh.position.set(player.position.x, 1.1, player.position.z);
+      bullet.vx = (dx / d) * 16; bullet.vz = (dz / d) * 16;
+      bullet.life = 1.4; bullet.dmg = 10;
+      engine.audio.beep(700, 0.05, 'square', 0.06, -200);
+    }
+
+    bulletPool.forEach((b) => {
+      if (!b.mesh.visible) return;
+      b.mesh.position.x += b.vx * dt; b.mesh.position.z += b.vz * dt;
+      b.life -= dt;
+      let hit = false;
+      botPool.forEach((bot) => {
+        if (hit || !bot.alive) return;
+        if (dist2(b.mesh.position.x, b.mesh.position.z, bot.mesh.position.x, bot.mesh.position.z) < 0.45) {
+          bot.hp -= b.dmg; hit = true;
+          bot.mesh.children[0].material.emissive.setHex(0x662222);
+          if (bot.hp <= 0) {
+            bot.alive = false;
+            botPool.despawn(bot); bot.mesh.visible = false;
+            state.score += 15;
+            state.enemiesLeftInWave--;
+            engine.audio.beep(300, 0.1, 'triangle', 0.1, -150);
+            if (state.enemiesLeftInWave <= 0) {
+              state.waveBreakT = 2.2;
+              if (Math.random() < 0.6) {
+                const h = healthPool.spawn();
+                const a = Math.random() * Math.PI * 2;
+                h.mesh.position.set(Math.cos(a) * ARENA_R * 0.5, 0.9, Math.sin(a) * ARENA_R * 0.5);
+              }
+            }
+          }
+        }
+      });
+      if (hit || b.life <= 0) { bulletPool.despawn(b); b.mesh.visible = false; }
+    });
+
+    botPool.forEach((bot) => {
+      if (!bot.alive) return;
+      const dx = player.position.x - bot.mesh.position.x, dz = player.position.z - bot.mesh.position.z;
+      const d = Math.hypot(dx, dz) || 1;
+      if (d > 1.1) {
+        bot.mesh.position.x += (dx / d) * bot.speed * dt;
+        bot.mesh.position.z += (dz / d) * bot.speed * dt;
+        bot.mesh.rotation.y = Math.atan2(dx, dz);
+      } else {
+        state.hp -= 14 * dt;
+        engine.audio.hit();
+      }
+    });
+
+    healthPool.forEach((h) => {
+      if (!h.mesh.visible) return;
+      h.mesh.rotation.y += dt * 3;
+      if (dist2(player.position.x, player.position.z, h.mesh.position.x, h.mesh.position.z) < 1) {
+        state.hp = Math.min(state.maxHp, state.hp + 30);
+        healthPool.despawn(h); h.mesh.visible = false;
+        engine.audio.boost();
+      }
+    });
+
+    if (state.hp <= 0 && state.alive) {
+      state.alive = false;
+      engine.gameOver('Defeated!', [
+        { value: state.score, label: 'Score' },
+        { value: state.wave, label: 'Wave Reached' },
+      ]);
+    }
+
+    camera.position.lerp(new THREE.Vector3(player.position.x * 0.4, 8.5, player.position.z * 0.4 + 8), 0.06);
+    camera.lookAt(player.position.x, 0.5, player.position.z);
+
+    engine.ui.setScore(state.score);
+    engine.ui.setSub(`Wave ${state.wave} · HP ${Math.max(0, Math.ceil(state.hp))}/${state.maxHp}${state.waveBreakT > 0 ? ' · Wave clear!' : ''}`);
+  });
+
+  engine.onRestart(() => { setShoot(false); resetGame(); });
+  resetGame();
+  engine.ready();
+})();
+</script>
+</body>
+</html>

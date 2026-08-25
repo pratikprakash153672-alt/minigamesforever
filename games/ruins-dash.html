@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Ruins Dash — MiniGamesForever</title>
+<meta name="description" content="Original 3D adventure runner" />
+<link rel="icon" href="data:,">
+<style>html,body{margin:0;padding:0;background:#0a0e14;}</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ==========================================================================
+   MiniGamesForever — Shared 3D Game Engine (MGF)
+   Reusable across every game: input, audio, HUD/UI, loop, utils.
+   Depends only on THREE (global, r128 UMD build).
+   ========================================================================== */
+
+const MGF = {};
+
+/* ---------------------------- Utils -------------------------------- */
+MGF.Textures = {
+  canvas(kind = 'grid', a = '#3fe0c5', b = '#0a0e14', size = 128) {
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d'); x.fillStyle = b; x.fillRect(0, 0, size, size);
+    x.globalAlpha = 0.9;
+    if (kind === 'grid') {
+      x.strokeStyle = a; x.lineWidth = 2;
+      for (let i = 0; i <= size; i += 16) { x.beginPath(); x.moveTo(i,0); x.lineTo(i,size); x.stroke(); x.beginPath(); x.moveTo(0,i); x.lineTo(size,i); x.stroke(); }
+    } else if (kind === 'stone') {
+      for (let y=0;y<size;y+=24) for (let xx=0;xx<size;xx+=32) { const off=((y/24)%2)*16; x.fillStyle=((xx+y)/8)%2? a:b; x.fillRect(xx-off,y,30,20); }
+    } else if (kind === 'road') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let i=-size;i<size*2;i+=28){ x.fillRect(i,0,7,size); }
+    } else if (kind === 'windows') {
+      x.fillStyle = b; x.fillRect(0,0,size,size); x.fillStyle = a;
+      for(let yy=8;yy<size;yy+=20) for(let xx=8;xx<size;xx+=18) x.fillRect(xx,yy,9,7);
+    } else if (kind === 'metal') {
+      x.fillStyle=b; x.fillRect(0,0,size,size); x.strokeStyle=a; x.lineWidth=3;
+      for(let i=0;i<size;i+=20){x.beginPath();x.moveTo(i,0);x.lineTo(i,size);x.stroke();}
+    }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(2,2); t.anisotropy = 4;
+    return t;
+  },
+  material(kind, a, b, props={}) { return new THREE.MeshStandardMaterial({ ...props, map: MGF.Textures.canvas(kind,a,b) }); },
+  city(scene, {radius=45, count=28, palette=['#15233a','#1d3150'], window='#39ffce'}={}) {
+    const group = new THREE.Group();
+    for(let i=0;i<count;i++){ const a=Math.random()*Math.PI*2, r=radius*MGF.Utils.rand(0.72,1); const w=MGF.Utils.rand(2.5,5.5), h=MGF.Utils.rand(3,11), d=MGF.Utils.rand(2.5,5.5); const mat=MGF.Textures.material('windows',window,MGF.Utils.choice(palette),{roughness:.75,metalness:.1}); const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat); b.position.set(Math.cos(a)*r,h/2,Math.sin(a)*r); b.rotation.y=Math.random()*Math.PI; b.castShadow=true; b.receiveShadow=true; group.add(b); }
+    scene.add(group); return group;
+  }
+};
+
+MGF.Utils = {
+  clamp: (v, a, b) => Math.max(a, Math.min(b, v)),
+  lerp: (a, b, t) => a + (b - a) * t,
+  rand: (a, b) => a + Math.random() * (b - a),
+  randInt: (a, b) => Math.floor(MGF.Utils.rand(a, b + 1)),
+  choice: (arr) => arr[Math.floor(Math.random() * arr.length)],
+  aabbIntersect: (a, b) => {
+    return (
+      Math.abs(a.x - b.x) * 2 < (a.w + b.w) &&
+      Math.abs(a.y - b.y) * 2 < (a.h + b.h) &&
+      Math.abs(a.z - b.z) * 2 < (a.d + b.d)
+    );
+  },
+  isMobile: () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth < 820,
+  formatNum: (n) => n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+};
+
+/* ---------------------------- Object Pool ---------------------------- */
+MGF.Pool = class {
+  constructor(factory, resetFn) {
+    this.factory = factory;
+    this.resetFn = resetFn;
+    this.free = [];
+    this.active = new Set();
+  }
+  spawn() {
+    let obj = this.free.pop();
+    if (!obj) obj = this.factory();
+    this.resetFn(obj);
+    this.active.add(obj);
+    return obj;
+  }
+  despawn(obj) {
+    if (!this.active.has(obj)) return;
+    this.active.delete(obj);
+    this.free.push(obj);
+  }
+  forEach(fn) { this.active.forEach(fn); }
+};
+
+/* ---------------------------- Input Manager ---------------------------- */
+MGF.Input = class {
+  constructor() {
+    this.keys = {};
+    this.swipe = null; // {dx,dy}
+    this.tapAction = false;
+    this.virtual = { left: false, right: false, up: false, down: false, action: false };
+    this._touchStart = null;
+
+    window.addEventListener('keydown', (e) => {
+      this.keys[e.code] = true;
+      if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
+
+    window.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      this._touchStart = { x: t.clientX, y: t.clientY, time: Date.now() };
+    }, { passive: true });
+
+    window.addEventListener('touchend', (e) => {
+      if (!this._touchStart) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - this._touchStart.x;
+      const dy = t.clientY - this._touchStart.y;
+      const dt = Date.now() - this._touchStart.time;
+      if (Math.abs(dx) < 24 && Math.abs(dy) < 24 && dt < 300) {
+        this.tapAction = true;
+      } else if (Math.abs(dx) > Math.abs(dy)) {
+        this.swipe = { dir: dx > 0 ? 'right' : 'left' };
+      } else {
+        this.swipe = { dir: dy > 0 ? 'down' : 'up' };
+      }
+      this._touchStart = null;
+    }, { passive: true });
+  }
+  down(code) { return !!this.keys[code]; }
+  left() { return this.down('ArrowLeft') || this.down('KeyA') || this.virtual.left; }
+  right() { return this.down('ArrowRight') || this.down('KeyD') || this.virtual.right; }
+  up() { return this.down('ArrowUp') || this.down('KeyW') || this.virtual.up; }
+  down_() { return this.down('ArrowDown') || this.down('KeyS') || this.virtual.down; }
+  action() { return this.down('Space') || this.virtual.action; }
+  consumeSwipe() { const s = this.swipe; this.swipe = null; return s; }
+  consumeTap() { const t = this.tapAction; this.tapAction = false; return t; }
+};
+
+/* ---------------------------- Audio (procedural, no external assets) ---------------------------- */
+MGF.Audio = class {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+  }
+  _ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  beep(freq = 440, dur = 0.1, type = 'sine', vol = 0.15, sweep = 0) {
+    if (this.muted) return;
+    try {
+      this._ensure();
+      const t0 = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (sweep) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq + sweep), t0 + dur);
+      gain.gain.setValueAtTime(vol, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur);
+    } catch (e) {}
+  }
+  jump() { this.beep(420, 0.12, 'triangle', 0.15, 260); }
+  coin() { this.beep(880, 0.09, 'square', 0.12, 400); }
+  hit() { this.beep(120, 0.2, 'sawtooth', 0.2, -60); }
+  boost() { this.beep(200, 0.25, 'sawtooth', 0.15, 500); }
+  gameOver() { this.beep(200, 0.5, 'sawtooth', 0.18, -150); }
+  select() { this.beep(600, 0.06, 'square', 0.1, 0); }
+};
+
+/* ---------------------------- UI Overlay ---------------------------- */
+MGF.UI = class {
+  constructor(root, opts) {
+    this.root = root;
+    this.opts = opts || {};
+    this._injectStyle();
+    this._build();
+  }
+  _injectStyle() {
+    if (document.getElementById('mgf-style')) return;
+    const s = document.createElement('style');
+    s.id = 'mgf-style';
+    s.textContent = `
+      :root{ --mgf-accent:${this.opts.accent || '#3fe0c5'}; --mgf-bg:#0a0e14; }
+      *{box-sizing:border-box;}
+      body{margin:0;background:var(--mgf-bg);overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif;}
+      #mgf-canvas-wrap{position:fixed;inset:0;}
+      canvas{display:block;width:100%;height:100%;touch-action:none;}
+      .mgf-hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;
+        padding:14px 16px;pointer-events:none;z-index:10;font-weight:700;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.6);}
+      .mgf-hud-left{display:flex;flex-direction:column;gap:4px;}
+      .mgf-score{font-size:22px;letter-spacing:.5px;}
+      .mgf-sub{font-size:12px;opacity:.75;font-weight:500;}
+      .mgf-btn-icon{pointer-events:auto;width:38px;height:38px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
+        background:rgba(20,24,32,.55);backdrop-filter:blur(6px);color:#fff;font-size:17px;display:flex;align-items:center;
+        justify-content:center;cursor:pointer;margin-left:8px;}
+      .mgf-hud-right{display:flex;pointer-events:auto;}
+      .mgf-overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;
+        background:radial-gradient(circle at 50% 30%,rgba(20,26,38,.92),rgba(4,6,10,.97));backdrop-filter:blur(4px);
+        z-index:30;color:#fff;text-align:center;padding:24px;}
+      .mgf-overlay h1{font-size:clamp(26px,6vw,44px);margin:0 0 6px;letter-spacing:.5px;}
+      .mgf-overlay p{opacity:.7;margin:0 0 22px;font-size:14px;max-width:340px;}
+      .mgf-stat-row{display:flex;gap:22px;margin-bottom:26px;}
+      .mgf-stat{display:flex;flex-direction:column;align-items:center;}
+      .mgf-stat b{font-size:26px;color:var(--mgf-accent);}
+      .mgf-stat span{font-size:11px;opacity:.6;text-transform:uppercase;letter-spacing:1px;}
+      .mgf-primary{background:linear-gradient(135deg,var(--mgf-accent),#2aa88f);border:none;color:#04140f;font-weight:800;
+        font-size:16px;padding:14px 34px;border-radius:30px;cursor:pointer;box-shadow:0 8px 24px rgba(63,224,197,.35);}
+      .mgf-primary:active{transform:scale(.97);}
+      .mgf-ghost{margin-top:12px;background:none;border:none;color:rgba(255,255,255,.55);font-size:13px;cursor:pointer;text-decoration:underline;}
+      .mgf-loadbar{width:min(280px,70vw);height:6px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:18px;}
+      .mgf-loadbar-fill{height:100%;width:0%;background:var(--mgf-accent);transition:width .2s;}
+      .mgf-controls-hint{font-size:12px;opacity:.55;margin-top:10px;line-height:1.6;}
+      .mgf-touch{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:18px;z-index:12;pointer-events:none;}
+      .mgf-touch.hidden{display:none;}
+      .mgf-tbtn{pointer-events:auto;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.08);
+        border:1px solid rgba(255,255,255,.2);color:#fff;font-size:24px;display:flex;align-items:center;justify-content:center;
+        user-select:none;-webkit-tap-highlight-color:transparent;}
+      .mgf-tbtn:active{background:rgba(63,224,197,.35);}
+      .mgf-tgroup{display:flex;gap:14px;align-items:flex-end;}
+      .mgf-hidden{display:none !important;}
+      .mgf-badge{display:inline-block;background:rgba(63,224,197,.15);border:1px solid var(--mgf-accent);color:var(--mgf-accent);
+        font-size:11px;padding:3px 10px;border-radius:20px;margin-bottom:14px;letter-spacing:.5px;}
+    `;
+    document.head.appendChild(s);
+  }
+  _build() {
+    this.root.innerHTML = `
+      <div id="mgf-canvas-wrap"></div>
+      <div class="mgf-hud">
+        <div class="mgf-hud-left">
+          <div class="mgf-score" id="mgf-score">0</div>
+          <div class="mgf-sub" id="mgf-sub"></div>
+        </div>
+        <div class="mgf-hud-right">
+          <div class="mgf-btn-icon" id="mgf-mute">🔊</div>
+          <div class="mgf-btn-icon" id="mgf-pause">⏸</div>
+        </div>
+      </div>
+      <div class="mgf-overlay" id="mgf-loading">
+        <div class="mgf-badge">MiniGamesForever</div>
+        <h1 id="mgf-load-title">Loading</h1>
+        <p id="mgf-load-sub">Preparing the scene…</p>
+        <div class="mgf-loadbar"><div class="mgf-loadbar-fill" id="mgf-loadbar-fill"></div></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-start">
+        <div class="mgf-badge" id="mgf-start-badge">Original 3D Game</div>
+        <h1 id="mgf-start-title">Game</h1>
+        <p id="mgf-start-desc">Description</p>
+        <button class="mgf-primary" id="mgf-start-btn">▶ Play</button>
+        <div class="mgf-controls-hint" id="mgf-start-controls"></div>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-pausemenu">
+        <h1>Paused</h1>
+        <button class="mgf-primary" id="mgf-resume-btn">▶ Resume</button>
+        <button class="mgf-ghost" id="mgf-restart-btn2">Restart</button>
+      </div>
+      <div class="mgf-overlay mgf-hidden" id="mgf-gameover">
+        <h1 id="mgf-go-title">Game Over</h1>
+        <div class="mgf-stat-row" id="mgf-go-stats"></div>
+        <button class="mgf-primary" id="mgf-restart-btn">↻ Play Again</button>
+      </div>
+      <div class="mgf-touch mgf-hidden" id="mgf-touch">
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-left">◀</div>
+          <div class="mgf-tbtn" id="mgf-t-right">▶</div>
+        </div>
+        <div class="mgf-tgroup">
+          <div class="mgf-tbtn" id="mgf-t-down">▾</div>
+          <div class="mgf-tbtn" id="mgf-t-up">▲</div>
+        </div>
+      </div>
+    `;
+    this.canvasWrap = document.getElementById('mgf-canvas-wrap');
+    this.el = {
+      score: document.getElementById('mgf-score'),
+      sub: document.getElementById('mgf-sub'),
+      mute: document.getElementById('mgf-mute'),
+      pause: document.getElementById('mgf-pause'),
+      loading: document.getElementById('mgf-loading'),
+      loadTitle: document.getElementById('mgf-load-title'),
+      loadSub: document.getElementById('mgf-load-sub'),
+      loadbar: document.getElementById('mgf-loadbar-fill'),
+      start: document.getElementById('mgf-start'),
+      startBadge: document.getElementById('mgf-start-badge'),
+      startTitle: document.getElementById('mgf-start-title'),
+      startDesc: document.getElementById('mgf-start-desc'),
+      startBtn: document.getElementById('mgf-start-btn'),
+      startControls: document.getElementById('mgf-start-controls'),
+      pausemenu: document.getElementById('mgf-pausemenu'),
+      resumeBtn: document.getElementById('mgf-resume-btn'),
+      restartBtn2: document.getElementById('mgf-restart-btn2'),
+      gameover: document.getElementById('mgf-gameover'),
+      goTitle: document.getElementById('mgf-go-title'),
+      goStats: document.getElementById('mgf-go-stats'),
+      restartBtn: document.getElementById('mgf-restart-btn'),
+      touch: document.getElementById('mgf-touch'),
+      tLeft: document.getElementById('mgf-t-left'),
+      tRight: document.getElementById('mgf-t-right'),
+      tUp: document.getElementById('mgf-t-up'),
+      tDown: document.getElementById('mgf-t-down'),
+    };
+  }
+  setLoadProgress(pct, label) {
+    this.el.loadbar.style.width = MGF.Utils.clamp(pct, 0, 100) + '%';
+    if (label) this.el.loadSub.textContent = label;
+  }
+  showLoading(title) { if (title) this.el.loadTitle.textContent = title; this.el.loading.classList.remove('mgf-hidden'); }
+  hideLoading() { this.el.loading.classList.add('mgf-hidden'); }
+  showStart({ badge, title, desc, controls }) {
+    this.el.startBadge.textContent = badge || 'Original 3D Game';
+    this.el.startTitle.textContent = title;
+    this.el.startDesc.textContent = desc;
+    this.el.startControls.textContent = controls || '';
+    this.el.start.classList.remove('mgf-hidden');
+  }
+  hideStart() { this.el.start.classList.add('mgf-hidden'); }
+  showPauseMenu() { this.el.pausemenu.classList.remove('mgf-hidden'); }
+  hidePauseMenu() { this.el.pausemenu.classList.add('mgf-hidden'); }
+  showGameOver(title, stats) {
+    this.el.goTitle.textContent = title || 'Game Over';
+    this.el.goStats.innerHTML = stats.map(s => `<div class="mgf-stat"><b>${s.value}</b><span>${s.label}</span></div>`).join('');
+    this.el.gameover.classList.remove('mgf-hidden');
+  }
+  hideGameOver() { this.el.gameover.classList.add('mgf-hidden'); }
+  setScore(v) { this.el.score.textContent = MGF.Utils.formatNum(v); }
+  setSub(s) { this.el.sub.textContent = s; }
+  enableTouchControls(showUpDown) {
+    if (!MGF.Utils.isMobile()) return;
+    this.el.touch.classList.remove('mgf-hidden');
+    if (!showUpDown) { this.el.tUp.classList.add('mgf-hidden'); this.el.tDown.classList.add('mgf-hidden'); }
+  }
+}
+
+/* ---------------------------- Core Engine ---------------------------- */
+MGF.Engine = class {
+  constructor(root, opts = {}) {
+    this.root = root;
+    this.ui = new MGF.UI(root, opts);
+    this.input = new MGF.Input();
+    this.audio = new MGF.Audio();
+    this.clock = new THREE.Clock();
+    this.paused = true;
+    this.started = false;
+    this._loopRunning = false;
+    this._quality = MGF.Utils.isMobile() ? 'medium' : 'high';
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: this._quality !== 'low', powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this._quality === 'low' ? 1 : 1.75));
+    this.renderer.shadowMap.enabled = this._quality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.ui.canvasWrap.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, 1, 0.1, 500);
+
+    this._resize();
+    window.addEventListener('resize', () => this._resize());
+
+    // wire default HUD buttons
+    this.ui.el.pause.onclick = () => this.togglePause();
+    this.ui.el.mute.onclick = () => {
+      this.audio.muted = !this.audio.muted;
+      this.ui.el.mute.textContent = this.audio.muted ? '🔇' : '🔊';
+    };
+    this.ui.el.resumeBtn.onclick = () => this.togglePause();
+    this.ui.el.restartBtn2.onclick = () => this.restart();
+    this.ui.el.restartBtn.onclick = () => this.restart();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.started && !this.paused) this.togglePause();
+    });
+
+    this._loop = this._loop.bind(this);
+  }
+  _resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+  addDefaultLighting({ sunColor = 0xfff2d6, skyColor = 0x1a2536, intensity = 1.1, fogColor = 0x0a0e14, fogNear = 20, fogFar = 90 } = {}) {
+    this.scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
+    this.scene.background = new THREE.Color(fogColor);
+    const hemi = new THREE.HemisphereLight(0xbcd6ff, skyColor, 0.7);
+    this.scene.add(hemi);
+    const sun = new THREE.DirectionalLight(sunColor, intensity);
+    sun.position.set(-12, 20, 10);
+    if (this._quality !== 'low') {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this._quality === 'high' ? 1536 : 768, this._quality === 'high' ? 1536 : 768);
+      sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
+      sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
+      sun.shadow.camera.far = 60;
+      sun.shadow.bias = -0.0025;
+    }
+    this.scene.add(sun);
+    return { hemi, sun };
+  }
+  onStart(fn) { this._onStart = fn; return this; }
+  onUpdate(fn) { this._onUpdate = fn; return this; }
+  onRestart(fn) { this._onRestart = fn; return this; }
+  configureStartScreen(cfg) {
+    this.ui.showStart(cfg);
+    this.ui.el.startBtn.onclick = () => {
+      this.ui.hideStart();
+      this.audio._ensure();
+      this.start();
+    };
+  }
+  ready() { this.ui.hideLoading(); }
+  start() {
+    if (this.started) return;
+    this.started = true;
+    this.paused = false;
+    this.clock.start();
+    if (this._onStart) this._onStart();
+    if (!this._loopRunning) { this._loopRunning = true; this._loop(); }
+  }
+  restart() {
+    this.ui.hideGameOver();
+    this.ui.hidePauseMenu();
+    this.paused = false;
+    if (this._onRestart) this._onRestart();
+    this.clock.start();
+  }
+  togglePause() {
+    if (!this.started) return;
+    this.paused = !this.paused;
+    this.ui.el.pause.textContent = this.paused ? '▶' : '⏸';
+    if (this.paused) this.ui.showPauseMenu(); else this.ui.hidePauseMenu();
+  }
+  gameOver(title, stats) {
+    this.paused = true;
+    this.audio.gameOver();
+    this.ui.showGameOver(title, stats);
+  }
+  _loop() {
+    requestAnimationFrame(this._loop);
+    const dt = this.paused ? 0 : Math.min(this.clock.getDelta(), 0.05);
+    if (!this.paused && this._onUpdate) this._onUpdate(dt);
+    this.renderer.render(this.scene, this.camera);
+  }
+  quality() { return this._quality; }
+};
+</script>
+<script>
+/* Ruins Dash — original 3D adventure runner (MiniGamesForever)
+   Ancient ruins, collapsing bridges, swinging blade traps, branching paths, relics. */
+(function () {
+  const root = document.getElementById('app');
+  const engine = new MGF.Engine(root, { accent: '#e8b45a' });
+  engine.ui.showLoading('Ruins Dash');
+
+  const { scene, camera } = engine;
+  const LANES = [-2.3, 0, 2.3];
+  engine.addDefaultLighting({ fogColor: 0x1a1408, fogNear: 14, fogFar: 62, sunColor: 0xffd9a0, intensity: 1.2 });
+
+  camera.position.set(0, 4.4, 8);
+  camera.lookAt(0, 1.2, -6);
+  // Ancient temple skyline / ruins. Keep all structures well outside the
+  // three playable lanes so nothing appears on the running path.
+  const ruinMat = MGF.Textures.material('stone','#8a7654','#3c3326',{roughness:.96});
+  for (let i=0;i<18;i++){
+    const side=i%2?-1:1;
+    const x=side*MGF.Utils.rand(9.0,13.5);
+    const z=-MGF.Utils.rand(8,65);
+    const h=MGF.Utils.rand(2.5,7);
+    const w=MGF.Utils.rand(1.5,3), d=MGF.Utils.rand(1.5,3);
+    const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),ruinMat);
+    b.position.set(x,h/2,z); b.castShadow=true; b.receiveShadow=true;
+    scene.add(b);
+  }
+
+  // Lightweight jungle foliage, also outside the running lanes.
+  const leafMat = new THREE.MeshStandardMaterial({color:0x285a2c,roughness:0.95});
+  for(let i=0;i<24;i++){
+    const side=i%2?-1:1, x=side*MGF.Utils.rand(5.8,8.8), z=-MGF.Utils.rand(8,65);
+    const leaf=new THREE.Mesh(new THREE.SphereGeometry(MGF.Utils.rand(.25,.5),8,6),leafMat);
+    leaf.scale.set(1.5,.6,.9); leaf.position.set(x,MGF.Utils.rand(.4,1.2),z);
+    leaf.castShadow=true; scene.add(leaf);
+  }
+
+  const player = new THREE.Group();
+  const torso = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 10), new THREE.MeshStandardMaterial({ color: 0xe8b45a, roughness: 0.5 }));
+  torso.scale.set(1, 1.7, 1);
+  torso.position.y = 0.92; torso.castShadow = true;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 10), new THREE.MeshStandardMaterial({ color: 0xf4e3c1, roughness: 0.6 }));
+  head.position.y = 1.55; head.castShadow = true;
+  player.add(torso, head);
+  scene.add(player);
+  torso.material.map = MGF.Textures.canvas('cloth', '#c48a42', '#3b2415'); torso.material.needsUpdate = true;
+  head.material.map = MGF.Textures.canvas('metal', '#f0d2ad', '#65472e'); head.material.needsUpdate = true;
+
+  const state = {
+    lane: 1, targetX: LANES[1], velY: 0, grounded: true, sliding: false, slideT: 0,
+    speed: 10.5, baseSpeed: 10.5, dist: 0, relics: 0, hp: 3, alive: true, invulnT: 0,
+  };
+
+  const TILE_LEN = 8, TILE_COUNT = 10;
+  const stoneMat = MGF.Textures.material('stone', '#8a7654', '#302a20', { color: 0xffffff, roughness: 0.95 });
+  const tiles = [];
+  for (let i = 0; i < TILE_COUNT; i++) {
+    const t = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.4, TILE_LEN), stoneMat);
+    t.position.set(0, -0.2, -i * TILE_LEN);
+    t.receiveShadow = true;
+    scene.add(t);
+    tiles.push(t);
+    // side pillars for ancient-ruins feel
+    [-4.3, 4.3].forEach((x) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.4, 3.6, 8), new THREE.MeshStandardMaterial({ color: 0x4a4230, roughness: 0.9 }));
+      p.position.set(x, 1.6, -i * TILE_LEN + MGF.Utils.rand(-2, 2));
+      p.castShadow = true;
+      scene.add(p);
+      tiles.push(Object.assign(p, { userData: { isDecor: true, baseZ: p.position.z } }));
+    });
+  }
+
+  function box(w, h, d, color, rough = 0.6) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, roughness: rough }));
+    m.castShadow = true; m.receiveShadow = true;
+    return m;
+  }
+
+  // Obstacle types: stone wall (jump), spike trap (slide... actually jump too), swinging blade (duck/slide), gap (jump), lane blocker requiring dodge
+  const wallPool = new MGF.Pool(() => {
+    const g = new THREE.Group();
+    const m = box(1.6, 1.2, 0.6, 0x8a6a3a);
+    m.position.y = 0.6; g.add(m); g.userData.mesh = m; g.userData.type = 'wall';
+    scene.add(g); return g;
+  }, (g) => { g.visible = true; });
+
+  const bladePool = new MGF.Pool(() => {
+    const g = new THREE.Group();
+    const pivot = new THREE.Group();
+    const arm = box(0.12, 2.2, 0.12, 0x555555);
+    arm.position.y = 1.1;
+    const blade = box(1.3, 0.15, 0.5, 0xcfcfcf, 0.3);
+    blade.position.y = 2.1;
+    pivot.add(arm, blade);
+    pivot.position.y = -0.1;
+    g.add(pivot);
+    g.userData.pivot = pivot; g.userData.blade = blade; g.userData.type = 'blade'; g.userData.phase = Math.random() * 10;
+    scene.add(g); return g;
+  }, (g) => { g.visible = true; });
+
+  const relicPool = new MGF.Pool(() => {
+    const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), new THREE.MeshStandardMaterial({ color: 0xffd54a, emissive: 0x3a2a00, metalness: 0.7, roughness: 0.25 }));
+    c.castShadow = true; c.userData.type = 'relic';
+    scene.add(c); return c;
+  }, (c) => { c.visible = true; });
+
+  let spawnZ = -22;
+  function spawnRow() {
+    const lanesArr = [0, 1, 2];
+    const roll = Math.random();
+    if (roll < 0.3) {
+      const lane = MGF.Utils.choice(lanesArr);
+      const o = wallPool.spawn(); o.position.set(LANES[lane], 0, spawnZ); o.userData.lane = lane;
+    } else if (roll < 0.55) {
+      const lane = MGF.Utils.choice(lanesArr);
+      const o = bladePool.spawn(); o.position.set(LANES[lane], 0, spawnZ); o.userData.lane = lane;
+    } else if (roll < 0.68) {
+      const safe = MGF.Utils.choice(lanesArr);
+      lanesArr.filter(l => l !== safe).forEach(l => {
+        const o = wallPool.spawn(); o.position.set(LANES[l], 0, spawnZ); o.userData.lane = l;
+      });
+    }
+    if (Math.random() < 0.65) {
+      const lane = MGF.Utils.choice(lanesArr);
+      for (let i = 0; i < 3; i++) {
+        const c = relicPool.spawn();
+        c.position.set(LANES[lane], 1.1, spawnZ - i * 1.1);
+      }
+    }
+    spawnZ -= TILE_LEN;
+  }
+  for (let i = 0; i < 6; i++) spawnRow();
+
+  function boxOf(pos, w, h, d) { return { x: pos.x, y: pos.y, z: pos.z, w, h, d }; }
+
+  function resetGame() {
+    Object.assign(state, { lane: 1, targetX: LANES[1], velY: 0, grounded: true, sliding: false, slideT: 0, speed: state.baseSpeed, dist: 0, relics: 0, hp: 3, alive: true, invulnT: 0 });
+    player.position.set(0, 0, 0); torso.scale.set(1, 1.7, 1); torso.position.y = 0.92;
+    [wallPool, bladePool, relicPool].forEach(p => { p.active.forEach(o => p.despawn(o)); });
+    spawnZ = -22;
+    for (let i = 0; i < 6; i++) spawnRow();
+    engine.ui.setScore(0);
+  }
+
+  engine.configureStartScreen({
+    badge: 'Original 3D Adventure Runner',
+    title: 'Ruins Dash',
+    desc: 'Sprint through crumbling ancient ruins. Vault stone walls, duck swinging blades, and gather relics before your 3 hearts run out.',
+    controls: MGF.Utils.isMobile() ? 'Swipe left/right to move · swipe up to jump · swipe down to slide' : 'A/D or ←/→ to move · W/↑ or Space to jump · S/↓ to slide',
+  });
+  engine.ui.enableTouchControls(true);
+  engine.ui.el.tLeft.onclick = () => { state.lane = MGF.Utils.clamp(state.lane - 1, 0, 2); state.targetX = LANES[state.lane]; };
+  engine.ui.el.tRight.onclick = () => { state.lane = MGF.Utils.clamp(state.lane + 1, 0, 2); state.targetX = LANES[state.lane]; };
+  engine.ui.el.tUp.onclick = () => tryJump();
+  engine.ui.el.tDown.onclick = () => trySlide();
+
+  function tryJump() {
+    if (state.grounded && !state.sliding) { state.velY = 8.4; state.grounded = false; engine.audio.jump(); }
+  }
+  function trySlide() {
+    if (state.grounded && !state.sliding) { state.sliding = true; state.slideT = 0.55; torso.scale.set(1, 0.5, 1.2); torso.position.y = 0.5; }
+  }
+  window.addEventListener('keydown', (e) => {
+    if (!engine.started || engine.paused) return;
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { state.lane = MGF.Utils.clamp(state.lane - 1, 0, 2); state.targetX = LANES[state.lane]; }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') { state.lane = MGF.Utils.clamp(state.lane + 1, 0, 2); state.targetX = LANES[state.lane]; }
+    if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') tryJump();
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') trySlide();
+  });
+
+  function loseHeart() {
+    if (state.invulnT > 0) return;
+    state.hp -= 1;
+    state.invulnT = 1.4;
+    engine.audio.hit();
+    if (state.hp <= 0) {
+      state.alive = false;
+      engine.gameOver('You Were Caught!', [
+        { value: MGF.Utils.formatNum(Math.floor(state.dist)), label: 'Distance' },
+        { value: state.relics, label: 'Relics' },
+      ]);
+    }
+  }
+
+  engine.onUpdate((dt) => {
+    if (!state.alive) return;
+    const swipe = engine.input.consumeSwipe();
+    if (swipe) {
+      if (swipe.dir === 'left') { state.lane = MGF.Utils.clamp(state.lane - 1, 0, 2); state.targetX = LANES[state.lane]; }
+      if (swipe.dir === 'right') { state.lane = MGF.Utils.clamp(state.lane + 1, 0, 2); state.targetX = LANES[state.lane]; }
+      if (swipe.dir === 'up') tryJump();
+      if (swipe.dir === 'down') trySlide();
+    }
+    state.speed = state.baseSpeed + state.dist * 0.011;
+    const move = state.speed * dt;
+    state.dist += move;
+
+    player.position.x = MGF.Utils.lerp(player.position.x, state.targetX, Math.min(1, dt * 10));
+    if (!state.grounded) {
+      state.velY -= 22 * dt;
+      player.position.y += state.velY * dt;
+      if (player.position.y <= 0) { player.position.y = 0; state.velY = 0; state.grounded = true; }
+    }
+    if (state.sliding) {
+      state.slideT -= dt;
+      if (state.slideT <= 0) { state.sliding = false; torso.scale.set(1, 1.7, 1); torso.position.y = 0.92; }
+    }
+    if (state.invulnT > 0) {
+      state.invulnT -= dt;
+      torso.visible = Math.sin(performance.now() * 0.03) > 0;
+    } else torso.visible = true;
+
+    tiles.forEach(t => {
+      t.position.z += move;
+      const wrap = TILE_LEN * TILE_COUNT;
+      if (t.userData && t.userData.isDecor) { if (t.position.z > 8) t.position.z -= wrap; }
+      else if (t.position.z > TILE_LEN) t.position.z -= wrap;
+    });
+
+    const playerBox = boxOf({ x: player.position.x, y: player.position.y + (state.sliding ? 0.5 : 0.92), z: 0 }, 0.7, state.sliding ? 0.7 : 1.5, 0.7);
+
+    wallPool.forEach((o) => {
+      if (!o.visible) return;
+      o.position.z += move;
+      if (o.position.z > 6) { wallPool.despawn(o); o.visible = false; return; }
+      const b = boxOf({ x: o.position.x, y: 0.6, z: o.position.z }, 1.3, 1.2, 0.5);
+      if (MGF.Utils.aabbIntersect(playerBox, b) && state.grounded && !state.sliding) loseHeart();
+    });
+
+    bladePool.forEach((o) => {
+      if (!o.visible) return;
+      o.position.z += move;
+      o.userData.phase += dt;
+      o.userData.pivot.rotation.z = Math.sin(o.userData.phase * 1.6) * 0.9;
+      if (o.position.z > 6) { bladePool.despawn(o); o.visible = false; return; }
+      const bladeWorldY = 1.9 + Math.cos(o.userData.phase * 1.6) * -0.4;
+      const hitZone = Math.abs(o.userData.pivot.rotation.z) < 0.35;
+      const b = boxOf({ x: o.position.x, y: bladeWorldY, z: o.position.z }, 1.4, 0.4, 0.5);
+      if (hitZone && MGF.Utils.aabbIntersect(playerBox, b) && !state.sliding) loseHeart();
+    });
+
+    relicPool.forEach((c) => {
+      if (!c.visible) return;
+      c.position.z += move;
+      c.rotation.y += dt * 3;
+      if (c.position.z > 6) { relicPool.despawn(c); c.visible = false; return; }
+      const b = boxOf(c.position, 0.55, 0.55, 0.55);
+      if (MGF.Utils.aabbIntersect(playerBox, b)) { relicPool.despawn(c); c.visible = false; state.relics++; engine.audio.coin(); }
+    });
+
+    if (spawnZ > player.position.z - 60) spawnRow();
+    spawnZ += move;
+
+    camera.position.x = MGF.Utils.lerp(camera.position.x, player.position.x * 0.4, dt * 4);
+    camera.lookAt(player.position.x * 0.4, 1.2, -6);
+
+    const score = Math.floor(state.dist) + state.relics * 15;
+    engine.ui.setScore(score);
+    engine.ui.setSub(`${'❤'.repeat(Math.max(state.hp, 0))}${'♡'.repeat(3 - Math.max(state.hp, 0))} · ${state.relics} relics`);
+  });
+
+  engine.onRestart(resetGame);
+  engine.ready();
+})();
+</script>
+</body>
+</html>
