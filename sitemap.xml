@@ -1,14 +1,228 @@
+
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://minigamesforever.netlify.app/</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/about.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/privacy.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/terms.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/arena-breaker.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/cyber-kart.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/neon-runner.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/ruins-dash.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/sky-dodge.html</loc></url>
-  <url><loc>https://minigamesforever.netlify.app/games/turbo-drift.html</loc></url>
+<urlset xmlns="https://www.sitemaps.org/schemas/sitemap/0.9">
+
+  <!-- ========================= -->
+  <!-- MAIN PAGES -->
+  <!-- ========================= -->
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?sort=popular</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?sort=new</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/about.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/privacy.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/terms.html</loc>
+  </url>
+
+
+  <!-- ========================= -->
+  <!-- CATEGORIES -->
+  <!-- ========================= -->
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=3D%20Games</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Arcade</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Puzzle</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Racing</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Sports</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Casual</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Math</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Memory</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Multiplayer</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games.html?cat=Novelty</loc>
+  </url>
+
+
+  <!-- ========================= -->
+  <!-- 3D GAMES -->
+  <!-- ========================= -->
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/arena-breaker.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/neon-runner.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/turbo-drift.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/ruins-dash.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/sky-dodge.html</loc>
+  </url>
+
+  <url>
+    <loc>https://minigamesforever.netlify.app/games/cyber-kart.html</loc>
+  </url>
+
+
+  <!-- ========================= -->
+  <!-- ARCADE -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=flappy</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=snake</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=breakout</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=pong</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=space-shooter</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=catch-falling</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=avoid-obstacles</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=endless-runner</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=brick-breaker</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=balloon-pop</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=bubble-shooter</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- PUZZLE -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=tic-tac-toe</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=2048</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=memory-match</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=sudoku</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=minesweeper</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=connect-four</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=rock-paper-scissors</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=number-puzzle</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=word-scramble</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=match-3</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=maze-runner</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=slide-puzzle</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=hangman</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- RACING -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=car-dodge</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=highway-racer</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=traffic-escape</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=mini-racing</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=drift-challenge</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- SPORTS -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=penalty-kick</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=basketball-shot</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=football-goal</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=baseball-hit</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=tennis-challenge</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- CASUAL -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=clicker</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=reaction-test</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=color-guess</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=whack-a-mole</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=quick-tap</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=fruit-catcher</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=coin-collector</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=jump-game</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=stack-tower</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=target-practice</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- MATH -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=math-quiz</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=fast-calculation</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=memory-numbers</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=guess-number</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=pattern-memory</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=true-or-false</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=odd-one-out</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=sequence-puzzle</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=general-knowledge</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=typing-speed</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- MEMORY -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=simon-says</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- MULTIPLAYER -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=two-player-tap</loc></url>
+
+
+  <!-- ========================= -->
+  <!-- NOVELTY -->
+  <!-- ========================= -->
+
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=dont-press</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=trolley-absurd</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=scale-of-universe</loc></url>
+  <url><loc>https://minigamesforever.netlify.app/game.html?id=wizard-odds</loc></url>
+  <url>
+  <loc>https://minigamesforever.netlify.app/game.html?id=bubble-shooter</loc>
+</url>
+
 </urlset>
